@@ -9,7 +9,7 @@
 - [x] Step 0: Environment check and toolchain
 - [x] Step 1: Repo skeleton and sanity build
 - [x] Step 2: Distance metrics, FlatIndex, tests, Recall@K
-- [ ] Step 3: HNSW
+- [x] Step 3: HNSW
 - [ ] Step 4: IVF-Flat
 - [ ] Step 5: Benchmark runner
 - [ ] Step 6: AVX2, threading, SQ8, IVF-PQ, serialization, filtering

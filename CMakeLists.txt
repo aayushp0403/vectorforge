@@ -17,3 +17,8 @@ enable_testing()
 add_executable(test_flat tests/test_flat.cpp)
 target_link_libraries(test_flat PRIVATE vectorforge)
 add_test(NAME test_flat COMMAND test_flat)
+
+
+add_executable(test_hnsw tests/test_hnsw.cpp)
+target_link_libraries(test_hnsw PRIVATE vectorforge)
+add_test(NAME test_hnsw COMMAND test_hnsw)

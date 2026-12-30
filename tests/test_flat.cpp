@@ -7,16 +7,12 @@
 #include <stdexcept>
 #include <vector>
 
+
 #include "vectorforge/flat_index.hpp"
 #include "vectorforge/recall.hpp"
+#include "check.hpp"
 
-#define CHECK(cond)                                                        \
-    do {                                                                   \
-        if (!(cond)) {                                                     \
-            std::cerr << "FAILED line " << __LINE__ << ": " #cond << "\n"; \
-            std::exit(1);                                                  \
-        }                                                                  \
-    } while (0)
+
 
 using namespace vectorforge;
 using Vec = std::vector<float>;

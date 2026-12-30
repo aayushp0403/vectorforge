@@ -17,5 +17,7 @@
 - [x] Step 6c: Serialization and memory-mapped loading
 - [x] Step 6d: Metadata filtering
 - [x] Step 6: Performance and memory upgrades
-- [ ] Step 7: Python bindings and FAISS comparison
+- [x] Step 7b: FAISS comparison on SIFT1M
+- [x] Step 7c: Real-embedding test
+- [x] Step 7: Python bindings and FAISS comparison
 - [ ] Step 8: README and GitHub push

@@ -1,0 +1,7 @@
+numpy
+pybind11
+faiss-cpu
+matplotlib
+h5py
+fastembed
+scikit-learn

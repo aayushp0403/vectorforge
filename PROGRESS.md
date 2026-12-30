@@ -20,4 +20,4 @@
 - [x] Step 7b: FAISS comparison on SIFT1M
 - [x] Step 7c: Real-embedding test
 - [x] Step 7: Python bindings and FAISS comparison
-- [ ] Step 8: README and GitHub push
+- [x] Step 8: README, final tests, GitHub push

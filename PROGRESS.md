@@ -13,6 +13,6 @@
 - [x] Step 4: IVF-Flat
 - [x] Step 5: Benchmark runner
 - [x] Step 6a: AVX2, aligned storage, batch queries, IVF memory fix
-- [ ] Step 6: AVX2, threading, SQ8, IVF-PQ, serialization, filtering
+- [x] Step 6b: SQ8 and IVF-PQ
 - [ ] Step 7: Python bindings and FAISS comparison
 - [ ] Step 8: README and GitHub push

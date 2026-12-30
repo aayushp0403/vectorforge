@@ -1,0 +1,193 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <numeric>
+#include <random>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "vectorforge/kmeans.hpp"
+#include "vectorforge/quant_common.hpp"
+
+namespace vectorforge {
+
+class IvfPqIndex {
+public:
+    IvfPqIndex(std::size_t dim, Metric metric, std::size_t nlist, std::size_t m,
+               std::uint32_t seed = 42)
+        : dim_(dim), metric_(metric), nlist_(nlist), m_(m), rng_(seed) {
+        if (dim == 0 || nlist == 0 || m == 0 || dim % m != 0) {
+            throw std::invalid_argument("invalid IVF-PQ parameters");
+        }
+        sub_ = dim / m;
+    }
+
+    std::size_t size() const { return size_; }
+
+    std::size_t memory_bytes() const {
+        return size_ * (m_ + sizeof(std::uint32_t)) +
+               (centroids_.size() + codebooks_.size()) * sizeof(float);
+    }
+
+    void train(std::span<const float> data, std::size_t max_samples = 20000) {
+        if (size_ != 0) {
+            throw std::logic_error("cannot retrain a filled index");
+        }
+        const std::size_t count = data.size() / dim_;
+        if (data.size() % dim_ != 0 || count < std::max(nlist_, kCodes)) {
+            throw std::invalid_argument("not enough training data");
+        }
+
+        std::vector<std::size_t> order(count);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::shuffle(order.begin(), order.end(), rng_);
+        const std::size_t samples =
+            std::min(count, std::max({max_samples, nlist_, kCodes}));
+
+        std::vector<float> sample;
+        sample.reserve(samples * dim_);
+        for (std::size_t i = 0; i < samples; ++i) {
+            const auto row = prepare_vector(metric_, data.subspan(order[i] * dim_, dim_));
+            sample.insert(sample.end(), row.begin(), row.end());
+        }
+        centroids_ = kmeans(sample, dim_, nlist_, rng_);
+
+        for (std::size_t i = 0; i < samples; ++i) {
+            const std::span<float> row(sample.data() + i * dim_, dim_);
+            const float* centroid = centroids_.data() + nearest_row(centroids_, row) * dim_;
+            for (std::size_t d = 0; d < dim_; ++d) {
+                row[d] -= centroid[d];
+            }
+        }
+
+        codebooks_.clear();
+        std::vector<float> part(samples * sub_);
+        for (std::size_t s = 0; s < m_; ++s) {
+            for (std::size_t i = 0; i < samples; ++i) {
+                std::copy_n(sample.begin() + i * dim_ + s * sub_, sub_, part.begin() + i * sub_);
+            }
+            const auto book = kmeans(part, sub_, kCodes, rng_);
+            codebooks_.insert(codebooks_.end(), book.begin(), book.end());
+        }
+        lists_.assign(nlist_, {});
+    }
+
+    std::uint32_t add(std::span<const float> vector) {
+        check_ready(vector);
+        const auto id = static_cast<std::uint32_t>(size_);
+        auto residual = prepare_vector(metric_, vector);
+        const std::size_t cell = nearest_row(centroids_, residual);
+        for (std::size_t d = 0; d < dim_; ++d) {
+            residual[d] -= centroids_[cell * dim_ + d];
+        }
+
+        List& list = lists_[cell];
+        list.ids.push_back(id);
+        for (std::size_t s = 0; s < m_; ++s) {
+            const std::span<const float> part(residual.data() + s * sub_, sub_);
+            list.codes.push_back(static_cast<std::uint8_t>(nearest_row(book(s), part)));
+        }
+        ++size_;
+        return id;
+    }
+
+    std::vector<Neighbor> search(std::span<const float> query, std::size_t k,
+                                 std::size_t nprobe) const {
+        check_ready(query);
+        const auto prepared = prepare_vector(metric_, query);
+        const bool l2 = metric_ == Metric::L2;
+
+        std::vector<Neighbor> cells(nlist_);
+        for (std::size_t c = 0; c < nlist_; ++c) {
+            const std::span<const float> centroid(centroids_.data() + c * dim_, dim_);
+            cells[c] = {static_cast<std::uint32_t>(c),
+                        metric_ == Metric::InnerProduct ? -dot(prepared, centroid)
+                                                        : l2_squared(prepared, centroid)};
+        }
+        const std::size_t probes = std::clamp<std::size_t>(nprobe, 1, nlist_);
+        std::partial_sort(cells.begin(), cells.begin() + probes, cells.end(), Closer{});
+
+        std::vector<float> table(m_ * kCodes);
+        if (!l2) {
+            fill_table(prepared, table, false);
+        }
+
+        TopK top(k);
+        std::vector<float> residual(dim_);
+        for (std::size_t p = 0; p < probes; ++p) {
+            const std::size_t cell = cells[p].id;
+            const List& list = lists_[cell];
+            if (list.ids.empty()) {
+                continue;
+            }
+
+            float base = 0.0f;
+            const std::span<const float> centroid(centroids_.data() + cell * dim_, dim_);
+            if (l2) {
+                for (std::size_t d = 0; d < dim_; ++d) {
+                    residual[d] = prepared[d] - centroid[d];
+                }
+                fill_table(residual, table, true);
+            } else {
+                base = (metric_ == Metric::Cosine ? 1.0f : 0.0f) - dot(prepared, centroid);
+            }
+
+            for (std::size_t i = 0; i < list.ids.size(); ++i) {
+                const std::uint8_t* code = list.codes.data() + i * m_;
+                float total = base;
+                for (std::size_t s = 0; s < m_; ++s) {
+                    total += table[s * kCodes + code[s]];
+                }
+                top.push(list.ids[i], total);
+            }
+        }
+        return top.take();
+    }
+
+private:
+    static constexpr std::size_t kCodes = 256;
+
+    struct List {
+        std::vector<std::uint32_t> ids;
+        std::vector<std::uint8_t> codes;
+    };
+
+    std::span<const float> book(std::size_t s) const {
+        return {codebooks_.data() + s * kCodes * sub_, kCodes * sub_};
+    }
+
+    void fill_table(const std::vector<float>& vector, std::vector<float>& table, bool l2) const {
+        for (std::size_t s = 0; s < m_; ++s) {
+            const std::span<const float> part(vector.data() + s * sub_, sub_);
+            for (std::size_t c = 0; c < kCodes; ++c) {
+                const auto word = book(s).subspan(c * sub_, sub_);
+                table[s * kCodes + c] = l2 ? l2_squared(part, word) : -dot(part, word);
+            }
+        }
+    }
+
+    void check_ready(std::span<const float> vector) const {
+        if (codebooks_.empty()) {
+            throw std::logic_error("index is not trained");
+        }
+        if (vector.size() != dim_) {
+            throw std::invalid_argument("dimension mismatch");
+        }
+    }
+
+    std::size_t dim_;
+    Metric metric_;
+    std::size_t nlist_;
+    std::size_t m_;
+    std::size_t sub_ = 0;
+    std::mt19937 rng_;
+    std::size_t size_ = 0;
+    std::vector<float> centroids_;
+    std::vector<float> codebooks_;
+    std::vector<List> lists_;
+};
+
+}

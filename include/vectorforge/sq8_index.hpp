@@ -1,0 +1,156 @@
+#pragma once
+
+#include <immintrin.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "vectorforge/quant_common.hpp"
+
+namespace vectorforge {
+
+__attribute__((target("avx2,fma"))) inline __m256 sq8_decode8(const std::uint8_t* code,
+                                                              const float* min,
+                                                              const float* step) {
+    const __m128i bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(code));
+    const __m256 values = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(bytes));
+    return _mm256_fmadd_ps(values, _mm256_loadu_ps(step), _mm256_loadu_ps(min));
+}
+
+__attribute__((target("avx2,fma"))) inline float sq8_l2_avx2(const float* query,
+                                                             const std::uint8_t* code,
+                                                             const float* min, const float* step,
+                                                             std::size_t dim) {
+    __m256 sum = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= dim; i += 8) {
+        const __m256 d = _mm256_sub_ps(_mm256_loadu_ps(query + i),
+                                       sq8_decode8(code + i, min + i, step + i));
+        sum = _mm256_fmadd_ps(d, d, sum);
+    }
+    float total = horizontal_sum(sum);
+    for (; i < dim; ++i) {
+        const float d = query[i] - (min[i] + step[i] * code[i]);
+        total += d * d;
+    }
+    return total;
+}
+
+__attribute__((target("avx2,fma"))) inline float sq8_dot_avx2(const float* query,
+                                                              const std::uint8_t* code,
+                                                              const float* min, const float* step,
+                                                              std::size_t dim) {
+    __m256 sum = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= dim; i += 8) {
+        sum = _mm256_fmadd_ps(_mm256_loadu_ps(query + i),
+                              sq8_decode8(code + i, min + i, step + i), sum);
+    }
+    float total = horizontal_sum(sum);
+    for (; i < dim; ++i) {
+        total += query[i] * (min[i] + step[i] * code[i]);
+    }
+    return total;
+}
+
+class Sq8Index {
+public:
+    Sq8Index(std::size_t dim, Metric metric) : dim_(dim), metric_(metric) {
+        if (dim == 0) {
+            throw std::invalid_argument("dim must be positive");
+        }
+    }
+
+    std::size_t size() const { return codes_.size() / dim_; }
+
+    std::size_t memory_bytes() const {
+        return codes_.size() + (min_.size() + step_.size()) * sizeof(float);
+    }
+
+    void train(std::span<const float> data) {
+        if (!codes_.empty()) {
+            throw std::logic_error("cannot retrain a filled index");
+        }
+        if (data.empty() || data.size() % dim_ != 0) {
+            throw std::invalid_argument("invalid training data");
+        }
+        min_ = prepare_vector(metric_, data.first(dim_));
+        std::vector<float> max = min_;
+        for (std::size_t i = dim_; i < data.size(); i += dim_) {
+            const auto row = prepare_vector(metric_, data.subspan(i, dim_));
+            for (std::size_t d = 0; d < dim_; ++d) {
+                min_[d] = std::min(min_[d], row[d]);
+                max[d] = std::max(max[d], row[d]);
+            }
+        }
+        step_.resize(dim_);
+        for (std::size_t d = 0; d < dim_; ++d) {
+            step_[d] = (max[d] - min_[d]) / 255.0f;
+        }
+    }
+
+    std::uint32_t add(std::span<const float> vector) {
+        check_ready(vector);
+        const auto id = static_cast<std::uint32_t>(size());
+        const auto row = prepare_vector(metric_, vector);
+        for (std::size_t d = 0; d < dim_; ++d) {
+            const float level = step_[d] > 0.0f ? (row[d] - min_[d]) / step_[d] : 0.0f;
+            codes_.push_back(
+                static_cast<std::uint8_t>(std::clamp(std::round(level), 0.0f, 255.0f)));
+        }
+        return id;
+    }
+
+    std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const {
+        check_ready(query);
+        const auto prepared = prepare_vector(metric_, query);
+        TopK top(k);
+        for (std::size_t i = 0; i < size(); ++i) {
+            top.push(static_cast<std::uint32_t>(i), score(prepared, codes_.data() + i * dim_));
+        }
+        return top.take();
+    }
+
+private:
+    float score(const std::vector<float>& query, const std::uint8_t* code) const {
+        if (has_avx2()) {
+            if (metric_ == Metric::L2) {
+                return sq8_l2_avx2(query.data(), code, min_.data(), step_.data(), dim_);
+            }
+            const float product =
+                sq8_dot_avx2(query.data(), code, min_.data(), step_.data(), dim_);
+            return metric_ == Metric::Cosine ? 1.0f - product : -product;
+        }
+        std::vector<float> decoded(dim_);
+        for (std::size_t d = 0; d < dim_; ++d) {
+            decoded[d] = min_[d] + step_[d] * code[d];
+        }
+        if (metric_ == Metric::L2) {
+            return l2_squared(query, decoded);
+        }
+        const float product = dot(query, decoded);
+        return metric_ == Metric::Cosine ? 1.0f - product : -product;
+    }
+
+    void check_ready(std::span<const float> vector) const {
+        if (min_.empty()) {
+            throw std::logic_error("index is not trained");
+        }
+        if (vector.size() != dim_) {
+            throw std::invalid_argument("dimension mismatch");
+        }
+    }
+
+    std::size_t dim_;
+    Metric metric_;
+    std::vector<float> min_;
+    std::vector<float> step_;
+    std::vector<std::uint8_t> codes_;
+};
+
+}

@@ -117,6 +117,15 @@ public:
     }
 
     static constexpr std::uint32_t kTypeId = 4;
+    bool valid() const {
+        if (dim_ == 0 || !valid_metric(metric_)) {
+            return false;
+        }
+        if (min_.empty()) {
+            return step_.empty() && codes_.empty();
+        }
+        return min_.size() == dim_ && step_.size() == dim_ && codes_.size() % dim_ == 0;
+    }
 
     template <class Archive>
     void serialize(Archive& archive) {
@@ -133,15 +142,20 @@ private:
                 sq8_dot_avx2(query.data(), code, min_.data(), step_.data(), dim_);
             return metric_ == Metric::Cosine ? 1.0f - product : -product;
         }
-        std::vector<float> decoded(dim_);
+        float sum = 0.0f;
         for (std::size_t d = 0; d < dim_; ++d) {
-            decoded[d] = min_[d] + step_[d] * code[d];
+            const float value = min_[d] + step_[d] * code[d];
+            if (metric_ == Metric::L2) {
+                const float diff = query[d] - value;
+                sum += diff * diff;
+            } else {
+                sum += query[d] * value;
+            }
         }
         if (metric_ == Metric::L2) {
-            return l2_squared(query, decoded);
+            return sum;
         }
-        const float product = dot(query, decoded);
-        return metric_ == Metric::Cosine ? 1.0f - product : -product;
+        return metric_ == Metric::Cosine ? 1.0f - sum : -sum;
     }
 
     void check_ready(std::span<const float> vector) const {

@@ -9,15 +9,17 @@
 #include <vector>
 
 #include "vectorforge/distance.hpp"
+#include "vectorforge/quant_common.hpp"
 
 namespace vectorforge {
 
-inline std::size_t nearest_row(std::span<const float> rows, std::span<const float> point) {
+inline std::size_t nearest_row(std::span<const float> rows, std::span<const float> point,
+                               Metric metric = Metric::L2) {
     const std::size_t dim = point.size();
     std::size_t best = 0;
     float best_distance = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < rows.size() / dim; ++i) {
-        const float d = l2_squared(point, rows.subspan(i * dim, dim));
+        const float d = prepared_distance(metric, point, rows.subspan(i * dim, dim));
         if (d < best_distance) {
             best = i;
             best_distance = d;
@@ -27,7 +29,8 @@ inline std::size_t nearest_row(std::span<const float> rows, std::span<const floa
 }
 
 inline std::vector<float> kmeans(std::span<const float> data, std::size_t dim, std::size_t k,
-                                 std::mt19937& rng, std::size_t iterations = 15) {
+                                 std::mt19937& rng, Metric metric = Metric::L2,
+                                 std::size_t iterations = 15) {
     const std::size_t count = data.size() / dim;
     if (k == 0 || count < k) {
         throw std::invalid_argument("not enough training data");
@@ -62,7 +65,7 @@ inline std::vector<float> kmeans(std::span<const float> data, std::size_t dim, s
     for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
         bool changed = false;
         for (std::size_t i = 0; i < count; ++i) {
-            const std::size_t best = nearest_row(centroids, point(i));
+            const std::size_t best = nearest_row(centroids, point(i), metric);
             changed = changed || best != assignment[i];
             assignment[i] = best;
         }
@@ -84,9 +87,12 @@ inline std::vector<float> kmeans(std::span<const float> data, std::size_t dim, s
                 std::copy(replacement.begin(), replacement.end(), centroids.begin() + c * dim);
                 continue;
             }
-            for (std::size_t d = 0; d < dim; ++d) {
-                centroids[c * dim + d] = sums[c * dim + d] / static_cast<float>(sizes[c]);
+            const std::span<float> mean(sums.data() + c * dim, dim);
+            for (float& x : mean) {
+                x /= static_cast<float>(sizes[c]);
             }
+            const auto prepared = prepare_vector(metric, mean);
+            std::copy(prepared.begin(), prepared.end(), centroids.begin() + c * dim);
         }
     }
     return centroids;

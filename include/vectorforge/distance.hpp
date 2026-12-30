@@ -10,6 +10,10 @@ namespace vectorforge {
 
 enum class Metric { L2, InnerProduct, Cosine };
 
+inline bool valid_metric(Metric metric) {
+    return metric == Metric::L2 || metric == Metric::InnerProduct || metric == Metric::Cosine;
+}
+
 inline float dot_scalar(std::span<const float> a, std::span<const float> b) {
     float sum = 0.0f;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -43,6 +47,10 @@ __attribute__((target("avx2,fma"))) inline float dot_avx2(std::span<const float>
         sum0 = _mm256_fmadd_ps(_mm256_loadu_ps(&a[i]), _mm256_loadu_ps(&b[i]), sum0);
         sum1 = _mm256_fmadd_ps(_mm256_loadu_ps(&a[i + 8]), _mm256_loadu_ps(&b[i + 8]), sum1);
     }
+    if (i + 8 <= a.size()) {
+        sum0 = _mm256_fmadd_ps(_mm256_loadu_ps(&a[i]), _mm256_loadu_ps(&b[i]), sum0);
+        i += 8;
+    }
     float sum = horizontal_sum(_mm256_add_ps(sum0, sum1));
     for (; i < a.size(); ++i) {
         sum += a[i] * b[i];
@@ -60,6 +68,11 @@ __attribute__((target("avx2,fma"))) inline float l2_squared_avx2(std::span<const
         const __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(&a[i + 8]), _mm256_loadu_ps(&b[i + 8]));
         sum0 = _mm256_fmadd_ps(d0, d0, sum0);
         sum1 = _mm256_fmadd_ps(d1, d1, sum1);
+    }
+    if (i + 8 <= a.size()) {
+        const __m256 d = _mm256_sub_ps(_mm256_loadu_ps(&a[i]), _mm256_loadu_ps(&b[i]));
+        sum0 = _mm256_fmadd_ps(d, d, sum0);
+        i += 8;
     }
     float sum = horizontal_sum(_mm256_add_ps(sum0, sum1));
     for (; i < a.size(); ++i) {
@@ -99,6 +112,19 @@ inline float distance(Metric metric, std::span<const float> a, std::span<const f
             return -dot(a, b);
         case Metric::Cosine:
             return cosine_distance(a, b);
+    }
+    return 0.0f;
+}
+
+inline float prepared_distance(Metric metric, std::span<const float> a,
+                               std::span<const float> b) {
+    switch (metric) {
+        case Metric::L2:
+            return l2_squared(a, b);
+        case Metric::InnerProduct:
+            return -dot(a, b);
+        case Metric::Cosine:
+            return 1.0f - dot(a, b);
     }
     return 0.0f;
 }

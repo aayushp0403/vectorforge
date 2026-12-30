@@ -16,6 +16,8 @@ namespace vectorforge {
 
 class IvfPqIndex {
 public:
+    static constexpr std::uint32_t kTypeId = 5;
+
     IvfPqIndex(std::size_t dim, Metric metric, std::size_t nlist, std::size_t m,
                std::uint32_t seed = 42)
         : dim_(dim), metric_(metric), nlist_(nlist), m_(m), rng_(seed) {
@@ -53,11 +55,12 @@ public:
             const auto row = prepare_vector(metric_, data.subspan(order[i] * dim_, dim_));
             sample.insert(sample.end(), row.begin(), row.end());
         }
-        centroids_ = kmeans(sample, dim_, nlist_, rng_);
+        centroids_ = kmeans(sample, dim_, nlist_, rng_, metric_);
 
         for (std::size_t i = 0; i < samples; ++i) {
             const std::span<float> row(sample.data() + i * dim_, dim_);
-            const float* centroid = centroids_.data() + nearest_row(centroids_, row) * dim_;
+            const float* centroid =
+                centroids_.data() + nearest_row(centroids_, row, metric_) * dim_;
             for (std::size_t d = 0; d < dim_; ++d) {
                 row[d] -= centroid[d];
             }
@@ -79,7 +82,7 @@ public:
         check_ready(vector);
         const auto id = static_cast<std::uint32_t>(size_);
         auto residual = prepare_vector(metric_, vector);
-        const std::size_t cell = nearest_row(centroids_, residual);
+        const std::size_t cell = nearest_row(centroids_, residual, metric_);
         for (std::size_t d = 0; d < dim_; ++d) {
             residual[d] -= centroids_[cell * dim_ + d];
         }
@@ -104,8 +107,7 @@ public:
         for (std::size_t c = 0; c < nlist_; ++c) {
             const std::span<const float> centroid(centroids_.data() + c * dim_, dim_);
             cells[c] = {static_cast<std::uint32_t>(c),
-                        metric_ == Metric::InnerProduct ? -dot(prepared, centroid)
-                                                        : l2_squared(prepared, centroid)};
+                        prepared_distance(metric_, prepared, centroid)};
         }
         const std::size_t probes = std::clamp<std::size_t>(nprobe, 1, nlist_);
         std::partial_sort(cells.begin(), cells.begin() + probes, cells.end(), Closer{});
@@ -147,7 +149,33 @@ public:
         return top.take();
     }
 
-    static constexpr std::uint32_t kTypeId = 5;
+    bool valid() const {
+        if (dim_ == 0 || nlist_ == 0 || m_ == 0 || dim_ % m_ != 0 || sub_ != dim_ / m_ ||
+            !valid_metric(metric_)) {
+            return false;
+        }
+        if (codebooks_.empty()) {
+            return centroids_.empty() && lists_.empty() && size_ == 0;
+        }
+        if (centroids_.size() % dim_ != 0 || centroids_.size() / dim_ != nlist_ ||
+            codebooks_.size() % kCodes != 0 || codebooks_.size() / kCodes != dim_ ||
+            lists_.size() != nlist_) {
+            return false;
+        }
+        std::size_t total = 0;
+        for (const List& list : lists_) {
+            if (list.codes.size() % m_ != 0 || list.codes.size() / m_ != list.ids.size()) {
+                return false;
+            }
+            for (const std::uint32_t id : list.ids) {
+                if (id >= size_) {
+                    return false;
+                }
+            }
+            total += list.ids.size();
+        }
+        return total == size_;
+    }
 
     template <class Archive>
     void serialize(Archive& archive) {

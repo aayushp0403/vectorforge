@@ -45,7 +45,7 @@ static void test_untrained() {
     CHECK(thrown);
 }
 
-static void test_recall(Metric metric, const char* name) {
+static void test_recall(Metric metric, const char* name, double minimum) {
     const std::size_t dim = 32;
     const std::size_t nlist = 64;
     const auto data = clustered_vectors(5000, dim, 1);
@@ -80,12 +80,12 @@ static void test_recall(Metric metric, const char* name) {
         const double r10 = recall_at_k(truth, found, 10);
         const double r100 = recall_at_k(truth, found, 100);
         std::cout << name << " nprobe=" << nprobe << " R@1=" << r1 << " R@10=" << r10
-                  << " R@100=" << r100 << "\n";
+                  << " R@100=" << r100 << std::endl;
         CHECK(r10 >= previous);
         previous = r10;
         if (nprobe == 16) {
-            CHECK(r10 >= 0.90);
-            CHECK(r100 >= 0.90);
+            CHECK(r10 >= minimum);
+            CHECK(r100 >= minimum);
         }
         if (nprobe == nlist) {
             CHECK(r1 == 1.0);
@@ -97,7 +97,8 @@ static void test_recall(Metric metric, const char* name) {
 
 int main() {
     test_untrained();
-    test_recall(Metric::L2, "L2");
-    test_recall(Metric::Cosine, "Cosine");
+    test_recall(Metric::L2, "L2", 0.90);
+    test_recall(Metric::Cosine, "Cosine", 0.90);
+    test_recall(Metric::InnerProduct, "IP", 0.80);
     std::cout << "All tests passed\n";
 }

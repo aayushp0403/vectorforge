@@ -51,12 +51,15 @@ private:
     void close() {
         if (view_ != nullptr) {
             UnmapViewOfFile(view_);
+            view_ = nullptr;
         }
         if (mapping_ != nullptr) {
             CloseHandle(mapping_);
+            mapping_ = nullptr;
         }
         if (file_ != INVALID_HANDLE_VALUE) {
             CloseHandle(file_);
+            file_ = INVALID_HANDLE_VALUE;
         }
     }
 

@@ -35,9 +35,13 @@ static void test_edge_cases() {
     const auto result = index.search(Vec{0.9f, 0}, 10, 10);
     CHECK(result.size() == 3);
     CHECK(result[0].id == 1 && result[1].id == 0 && result[2].id == 2);
+
+    HnswIndex cosine(2, Metric::Cosine);
+    cosine.add(Vec{0, 0});
+    CHECK(cosine.search(Vec{1, 1}, 1, 10)[0].distance == 1.0f);
 }
 
-static void test_recall(Metric metric, const char* name) {
+static void test_recall(Metric metric, const char* name, double top, double deep) {
     const std::size_t dim = 32;
     const auto data = random_vectors(5000, dim, 1);
     const auto queries = random_vectors(100, dim, 2);
@@ -63,18 +67,19 @@ static void test_recall(Metric metric, const char* name) {
         const double r10 = recall_at_k(truth, found, 10);
         const double r100 = recall_at_k(truth, found, 100);
         std::cout << name << " ef=" << ef << " R@1=" << r1 << " R@10=" << r10
-                  << " R@100=" << r100 << "\n";
+                  << " R@100=" << r100 << std::endl;
         if (ef >= 200) {
-            CHECK(r1 >= 0.95);
-            CHECK(r10 >= 0.95);
-            CHECK(r100 >= 0.90);
+            CHECK(r1 >= top);
+            CHECK(r10 >= top);
+            CHECK(r100 >= deep);
         }
     }
 }
 
 int main() {
     test_edge_cases();
-    test_recall(Metric::L2, "L2");
-    test_recall(Metric::Cosine, "Cosine");
+    test_recall(Metric::L2, "L2", 0.95, 0.90);
+    test_recall(Metric::Cosine, "Cosine", 0.95, 0.90);
+    test_recall(Metric::InnerProduct, "IP", 0.80, 0.80);
     std::cout << "All tests passed\n";
 }

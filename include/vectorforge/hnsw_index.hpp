@@ -10,16 +10,19 @@
 #include <stdexcept>
 #include <vector>
 
-#include "vectorforge/distance.hpp"
-#include "vectorforge/neighbor.hpp"
 #include "vectorforge/aligned.hpp"
 #include "vectorforge/bitset.hpp"
+#include "vectorforge/distance.hpp"
+#include "vectorforge/neighbor.hpp"
 #include "vectorforge/quant_common.hpp"
+#include "vectorforge/visited.hpp"
 
 namespace vectorforge {
 
 class HnswIndex {
 public:
+    static constexpr std::uint32_t kTypeId = 2;
+
     HnswIndex(std::size_t dim, Metric metric, std::size_t m = 16,
               std::size_t ef_construction = 200, std::uint32_t seed = 42)
         : dim_(dim), metric_(metric), m_(m), ef_construction_(ef_construction), rng_(seed) {
@@ -35,7 +38,8 @@ public:
         check_dim(vector);
         const auto id = static_cast<std::uint32_t>(size());
         const int level = random_level();
-        data_.insert(data_.end(), vector.begin(), vector.end());
+        const auto prepared = prepare_vector(metric_, vector);
+        data_.insert(data_.end(), prepared.begin(), prepared.end());
         links_.emplace_back(level + 1);
 
         if (id == 0) {
@@ -45,11 +49,12 @@ public:
         }
 
         const auto query = row(id);
-        std::vector<Neighbor> entries{{entry_, distance(metric_, query, row(entry_))}};
+        Neighbor entry{entry_, prepared_distance(metric_, query, row(entry_))};
         for (int l = max_level_; l > level; --l) {
-            entries = search_layer(query, entries, 1, l);
+            entry = greedy_closest(query, entry, l);
         }
 
+        std::vector<Neighbor> entries{entry};
         for (int l = std::min(level, max_level_); l >= 0; --l) {
             entries = search_layer(query, entries, ef_construction_, l);
             links_[id][l] = select_neighbors(entries, m_);
@@ -75,23 +80,14 @@ public:
             return {};
         }
 
-        std::vector<Neighbor> entries{{entry_, distance(metric_, query, row(entry_))}};
-        for (int l = max_level_; l > 0; --l) {
-            entries = search_layer(query, entries, 1, l);
-        }
-        entries = search_layer(query, entries, std::max(ef_search, k), 0);
+        const auto prepared = prepare_vector(metric_, query);
+        std::vector<Neighbor> entries{descend(prepared)};
+        entries = search_layer(prepared, entries, std::max(ef_search, k), 0);
         if (entries.size() > k) {
-            entries.resize(k); entries.shrink_to_fit();
+            entries.resize(k);
+            entries.shrink_to_fit();
         }
         return entries;
-    }
-
-    static constexpr std::uint32_t kTypeId = 2;
-
-    template <class Archive>
-    void serialize(Archive& archive) {
-        archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
-                links_);
     }
 
     std::vector<Neighbor> search_filtered(std::span<const float> query, std::size_t k,
@@ -105,25 +101,22 @@ public:
             return {};
         }
 
+        const auto prepared = prepare_vector(metric_, query);
         TopK top(k);
         if (static_cast<double>(filter.count()) <=
             brute_force_below * static_cast<double>(size())) {
             for (std::uint32_t id = 0; id < size(); ++id) {
                 if (filter.test(id)) {
-                    top.push(id, distance(metric_, query, row(id)));
+                    top.push(id, prepared_distance(metric_, prepared, row(id)));
                 }
             }
             return top.take();
         }
 
-        std::vector<Neighbor> entries{{entry_, distance(metric_, query, row(entry_))}};
-        for (int l = max_level_; l > 0; --l) {
-            entries = search_layer(query, entries, 1, l);
-        }
-
+        const Neighbor entry = descend(prepared);
         const std::size_t ef = std::max(ef_search, k);
         const Closer closer;
-        std::vector<bool> visited(size(), false);
+        VisitedSet& visited = thread_visited(size());
         std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
         std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
 
@@ -139,8 +132,8 @@ public:
             }
         };
 
-        visited[entries.front().id] = true;
-        consider(entries.front());
+        visited.insert(entry.id);
+        consider(entry);
         while (!candidates.empty()) {
             const Neighbor current = candidates.top();
             candidates.pop();
@@ -148,9 +141,8 @@ public:
                 break;
             }
             for (const std::uint32_t id : links_[current.id][0]) {
-                if (!visited[id]) {
-                    visited[id] = true;
-                    consider({id, distance(metric_, query, row(id))});
+                if (visited.insert(id)) {
+                    consider({id, prepared_distance(metric_, prepared, row(id))});
                 }
             }
         }
@@ -160,6 +152,43 @@ public:
             best.pop();
         }
         return top.take();
+    }
+
+    bool valid() const {
+        if (dim_ == 0 || !valid_metric(metric_) || m_ < 2 || ef_construction_ == 0 ||
+            !std::isfinite(level_multiplier_) || level_multiplier_ <= 0.0) {
+            return false;
+        }
+        const std::size_t count = links_.size();
+        if (data_.size() % dim_ != 0 || data_.size() / dim_ != count) {
+            return false;
+        }
+        if (count == 0) {
+            return entry_ == 0 && max_level_ == 0;
+        }
+        if (entry_ >= count || max_level_ < 0 ||
+            links_[entry_].size() != static_cast<std::size_t>(max_level_) + 1) {
+            return false;
+        }
+        for (const auto& node : links_) {
+            if (node.empty() || node.size() > static_cast<std::size_t>(max_level_) + 1) {
+                return false;
+            }
+            for (std::size_t level = 0; level < node.size(); ++level) {
+                for (const std::uint32_t id : node[level]) {
+                    if (id >= count || links_[id].size() <= level) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
+                links_);
     }
 
 private:
@@ -175,19 +204,44 @@ private:
 
     int random_level() {
         std::uniform_real_distribution<double> uniform(0.0, 1.0);
-        return static_cast<int>(-std::log(1.0 - uniform(rng_)) * level_multiplier_);
+        const double sample = std::max(1.0 - uniform(rng_), 1e-12);
+        return static_cast<int>(-std::log(sample) * level_multiplier_);
+    }
+
+    Neighbor greedy_closest(std::span<const float> query, Neighbor current, int level) const {
+        const Closer closer;
+        bool moved = true;
+        while (moved) {
+            moved = false;
+            for (const std::uint32_t id : links_[current.id][level]) {
+                const Neighbor next{id, prepared_distance(metric_, query, row(id))};
+                if (closer(next, current)) {
+                    current = next;
+                    moved = true;
+                }
+            }
+        }
+        return current;
+    }
+
+    Neighbor descend(std::span<const float> query) const {
+        Neighbor entry{entry_, prepared_distance(metric_, query, row(entry_))};
+        for (int l = max_level_; l > 0; --l) {
+            entry = greedy_closest(query, entry, l);
+        }
+        return entry;
     }
 
     std::vector<Neighbor> search_layer(std::span<const float> query,
                                        const std::vector<Neighbor>& entries, std::size_t ef,
                                        int level) const {
         const Closer closer;
-        std::vector<bool> visited(size(), false);
+        VisitedSet& visited = thread_visited(size());
         std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
         std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
 
         for (const Neighbor& entry : entries) {
-            visited[entry.id] = true;
+            visited.insert(entry.id);
             candidates.push(entry);
             best.push(entry);
             if (best.size() > ef) {
@@ -202,11 +256,10 @@ private:
                 break;
             }
             for (const std::uint32_t id : links_[current.id][level]) {
-                if (visited[id]) {
+                if (!visited.insert(id)) {
                     continue;
                 }
-                visited[id] = true;
-                const Neighbor next{id, distance(metric_, query, row(id))};
+                const Neighbor next{id, prepared_distance(metric_, query, row(id))};
                 if (best.size() < ef || closer(next, best.top())) {
                     candidates.push(next);
                     best.push(next);
@@ -235,7 +288,8 @@ private:
             }
             const bool diverse =
                 std::all_of(selected.begin(), selected.end(), [&](std::uint32_t id) {
-                    return distance(metric_, row(candidate.id), row(id)) > candidate.distance;
+                    return prepared_distance(metric_, row(candidate.id), row(id)) >
+                           candidate.distance;
                 });
             (diverse ? selected : skipped).push_back(candidate.id);
         }
@@ -249,7 +303,7 @@ private:
         std::vector<Neighbor> candidates;
         candidates.reserve(links_[id][level].size());
         for (const std::uint32_t other : links_[id][level]) {
-            candidates.push_back({other, distance(metric_, row(id), row(other))});
+            candidates.push_back({other, prepared_distance(metric_, row(id), row(other))});
         }
         std::sort(candidates.begin(), candidates.end(), Closer{});
         links_[id][level] = select_neighbors(candidates, max_links(level));

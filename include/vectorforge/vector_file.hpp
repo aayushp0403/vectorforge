@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <stdexcept>
 
@@ -46,13 +47,15 @@ public:
             throw std::runtime_error("vector file is truncated");
         }
         std::memcpy(&header, bytes.data(), sizeof(header));
-        const std::size_t values = (bytes.size() - sizeof(header)) / sizeof(float);
-        if (header.magic != kVectorMagic || header.dim == 0 || values % header.dim != 0 ||
-            values / header.dim != header.count) {
+        const std::size_t payload = bytes.size() - sizeof(header);
+        if (header.magic != kVectorMagic || header.dim == 0 || payload % sizeof(float) != 0 ||
+            header.count > std::numeric_limits<std::uint64_t>::max() / header.dim ||
+            header.count * header.dim != payload / sizeof(float)) {
             throw std::runtime_error("invalid vector file");
         }
         dim_ = header.dim;
-        data_ = {reinterpret_cast<const float*>(bytes.data() + sizeof(header)), values};
+        data_ = {reinterpret_cast<const float*>(bytes.data() + sizeof(header)),
+                 payload / sizeof(float)};
     }
 
     std::size_t dim() const { return dim_; }

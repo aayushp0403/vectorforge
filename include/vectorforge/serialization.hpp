@@ -15,7 +15,7 @@
 
 namespace vectorforge {
 
-constexpr std::uint32_t kIndexMagic = 0x31494656;
+constexpr std::uint32_t kIndexMagic = 0x32494656;
 
 class Writer {
 public:
@@ -137,7 +137,7 @@ void load_index(Index& index, const std::filesystem::path& path) {
     }
     Index loaded = index;
     loaded.serialize(reader);
-    if (!reader.done()) {
+    if (!reader.done() || !loaded.valid()) {
         throw std::runtime_error("index file is corrupt");
     }
     index = std::move(loaded);

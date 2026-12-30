@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <span>
@@ -70,6 +71,61 @@ static bool load_fails(Index index) {
     return false;
 }
 
+static void patch(std::streamoff offset, std::ios::seekdir from, std::uint32_t value) {
+    std::fstream file("test_io.idx", std::ios::in | std::ios::out | std::ios::binary);
+    file.seekp(offset, from);
+    file.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    CHECK(file.good());
+}
+
+static void append_bytes(const char* path, std::size_t count) {
+    std::ofstream file(path, std::ios::binary | std::ios::app);
+    for (std::size_t i = 0; i < count; ++i) {
+        file.put('x');
+    }
+}
+
+static bool mapping_fails() {
+    try {
+        const MappedVectors mapped("test_io.bin");
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+static void test_corrupt_indexes(const std::vector<float>& data) {
+    FlatIndex flat(kDim, Metric::L2);
+    HnswIndex hnsw(kDim, Metric::L2);
+    IvfPqIndex pq(kDim, Metric::L2, 8, 4);
+    pq.train(data);
+    for (std::size_t i = 0; i < kCount; ++i) {
+        flat.add(row(data, i));
+        hnsw.add(row(data, i));
+        pq.add(row(data, i));
+    }
+
+    save_index(flat, "test_io.idx");
+    append_bytes("test_io.idx", 1);
+    CHECK(load_fails(FlatIndex(2, Metric::L2)));
+
+    save_index(flat, "test_io.idx");
+    patch(16, std::ios::beg, 99);
+    CHECK(load_fails(FlatIndex(2, Metric::L2)));
+
+    save_index(hnsw, "test_io.idx");
+    patch(44, std::ios::beg, 0xFFFFFFFF);
+    CHECK(load_fails(HnswIndex(2, Metric::L2)));
+
+    save_index(hnsw, "test_io.idx");
+    patch(-4, std::ios::end, 0xFFFFFFFF);
+    CHECK(load_fails(HnswIndex(2, Metric::L2)));
+
+    save_index(pq, "test_io.idx");
+    patch(36, std::ios::beg, 3);
+    CHECK(load_fails(IvfPqIndex(2, Metric::L2, 1, 1)));
+}
+
 int main() {
     const auto data = random_data(kCount, 1);
     const auto queries = random_data(20, 2);
@@ -111,6 +167,13 @@ int main() {
             }
         }
     }
+
+    for (const std::size_t extra : {1u, 4u}) {
+        save_vectors("test_io.bin", kDim, data);
+        append_bytes("test_io.bin", extra);
+        CHECK(mapping_fails());
+    }
+    test_corrupt_indexes(data);
 
     std::filesystem::remove("test_io.idx");
     std::filesystem::remove("test_io.bin");

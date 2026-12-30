@@ -57,6 +57,13 @@ public:
         return result;
     }
 
+    static constexpr std::uint32_t kTypeId = 1;
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, data_);
+    }
+
 private:
     void check_dim(std::span<const float> vector) const {
         if (vector.size() != dim_) {

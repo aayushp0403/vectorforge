@@ -126,10 +126,22 @@ public:
         return std::vector<Neighbor>(candidates.begin(), candidates.begin() + count);
     }
 
+    static constexpr std::uint32_t kTypeId = 3;
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, nlist_, size_, centroids_, lists_);
+    }
+
 private:
     struct List {
         std::vector<std::uint32_t> ids;
         AlignedVector data;
+
+        template <class Archive>
+        void serialize(Archive& archive) {
+            archive(ids, data);
+        }
     };
 
     std::vector<float> prepare(std::span<const float> vector) const {

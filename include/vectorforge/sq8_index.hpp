@@ -116,6 +116,13 @@ public:
         return top.take();
     }
 
+    static constexpr std::uint32_t kTypeId = 4;
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, min_, step_, codes_);
+    }
+
 private:
     float score(const std::vector<float>& query, const std::uint8_t* code) const {
         if (has_avx2()) {

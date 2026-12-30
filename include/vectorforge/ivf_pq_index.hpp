@@ -147,12 +147,24 @@ public:
         return top.take();
     }
 
+    static constexpr std::uint32_t kTypeId = 5;
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, nlist_, m_, sub_, size_, centroids_, codebooks_, lists_);
+    }
+
 private:
     static constexpr std::size_t kCodes = 256;
 
     struct List {
         std::vector<std::uint32_t> ids;
         std::vector<std::uint8_t> codes;
+
+        template <class Archive>
+        void serialize(Archive& archive) {
+            archive(ids, codes);
+        }
     };
 
     std::span<const float> book(std::size_t s) const {

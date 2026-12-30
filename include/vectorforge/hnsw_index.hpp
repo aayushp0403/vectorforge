@@ -84,6 +84,14 @@ public:
         return entries;
     }
 
+    static constexpr std::uint32_t kTypeId = 2;
+
+    template <class Archive>
+    void serialize(Archive& archive) {
+        archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
+                links_);
+    }
+
 private:
     struct Farther {
         bool operator()(const Neighbor& a, const Neighbor& b) const { return Closer{}(b, a); }

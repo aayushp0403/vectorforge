@@ -33,3 +33,18 @@ foreach(name simd_benchmark quant_benchmark io_benchmark filter_benchmark)
   add_executable(${name} benchmarks/${name}.cpp)
   target_link_libraries(${name} PRIVATE vectorforge)
 endforeach()
+
+option(VECTORFORGE_PYTHON "Build Python bindings" OFF)
+if(VECTORFORGE_PYTHON)
+  find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+  find_package(pybind11 CONFIG REQUIRED)
+  pybind11_add_module(vectorforge_py MODULE NO_EXTRAS python/bindings.cpp)
+  target_link_libraries(vectorforge_py PRIVATE vectorforge)
+  set_target_properties(vectorforge_py PROPERTIES
+    OUTPUT_NAME vectorforge
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/python)
+  if(MINGW)
+    target_compile_definitions(vectorforge_py PRIVATE "MS_WIN64=")
+    target_link_options(vectorforge_py PRIVATE -static)
+  endif()
+endif()

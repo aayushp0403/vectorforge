@@ -172,11 +172,23 @@ private:
     }
 
     void fill_table(const std::vector<float>& vector, std::vector<float>& table, bool l2) const {
+        const float* word = codebooks_.data();
+        float* entry = table.data();
         for (std::size_t s = 0; s < m_; ++s) {
-            const std::span<const float> part(vector.data() + s * sub_, sub_);
-            for (std::size_t c = 0; c < kCodes; ++c) {
-                const auto word = book(s).subspan(c * sub_, sub_);
-                table[s * kCodes + c] = l2 ? l2_squared(part, word) : -dot(part, word);
+            const float* part = vector.data() + s * sub_;
+            for (std::size_t c = 0; c < kCodes; ++c, word += sub_) {
+                float sum = 0.0f;
+                if (l2) {
+                    for (std::size_t d = 0; d < sub_; ++d) {
+                        const float diff = part[d] - word[d];
+                        sum += diff * diff;
+                    }
+                } else {
+                    for (std::size_t d = 0; d < sub_; ++d) {
+                        sum -= part[d] * word[d];
+                    }
+                }
+                *entry++ = sum;
             }
         }
     }

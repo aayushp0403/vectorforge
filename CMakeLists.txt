@@ -27,3 +27,7 @@ add_test(NAME test_hnsw COMMAND test_hnsw)
 add_executable(test_ivf tests/test_ivf.cpp)
 target_link_libraries(test_ivf PRIVATE vectorforge)
 add_test(NAME test_ivf COMMAND test_ivf)
+
+
+add_executable(benchmark benchmarks/benchmark.cpp)
+target_link_libraries(benchmark PRIVATE vectorforge psapi)

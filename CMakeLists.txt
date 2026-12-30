@@ -10,8 +10,10 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 add_compile_options(-Wall -Wextra -Wpedantic)
 
-add_executable(sanity src/sanity.cpp)
-target_include_directories(sanity PRIVATE include)
+add_library(vectorforge INTERFACE)
+target_include_directories(vectorforge INTERFACE include)
 
 enable_testing()
-add_test(NAME sanity COMMAND sanity)
+add_executable(test_flat tests/test_flat.cpp)
+target_link_libraries(test_flat PRIVATE vectorforge)
+add_test(NAME test_flat COMMAND test_flat)

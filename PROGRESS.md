@@ -8,7 +8,7 @@
 ## Milestones
 - [x] Step 0: Environment check and toolchain
 - [x] Step 1: Repo skeleton and sanity build
-- [ ] Step 2: Distance metrics, FlatIndex, tests, Recall@K
+- [x] Step 2: Distance metrics, FlatIndex, tests, Recall@K
 - [ ] Step 3: HNSW
 - [ ] Step 4: IVF-Flat
 - [ ] Step 5: Benchmark runner

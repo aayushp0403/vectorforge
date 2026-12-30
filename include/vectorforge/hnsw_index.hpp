@@ -12,6 +12,7 @@
 
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
+#include "vectorforge/aligned.hpp"
 
 namespace vectorforge {
 
@@ -78,7 +79,7 @@ public:
         }
         entries = search_layer(query, entries, std::max(ef_search, k), 0);
         if (entries.size() > k) {
-            entries.resize(k);
+            entries.resize(k); entries.shrink_to_fit();
         }
         return entries;
     }
@@ -190,7 +191,7 @@ private:
     double level_multiplier_ = 0.0;
     std::uint32_t entry_ = 0;
     int max_level_ = 0;
-    std::vector<float> data_;
+    AlignedVector data_;
     std::vector<std::vector<std::vector<std::uint32_t>>> links_;
 };
 

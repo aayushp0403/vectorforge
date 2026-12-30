@@ -12,6 +12,7 @@
 
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
+#include "vectorforge/aligned.hpp"
 
 namespace vectorforge {
 
@@ -121,14 +122,14 @@ public:
         const std::size_t count = std::min(k, candidates.size());
         std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
                           Closer{});
-        candidates.resize(count);
-        return candidates;
+    
+        return std::vector<Neighbor>(candidates.begin(), candidates.begin() + count);
     }
 
 private:
     struct List {
         std::vector<std::uint32_t> ids;
-        std::vector<float> data;
+        AlignedVector data;
     };
 
     std::vector<float> prepare(std::span<const float> vector) const {

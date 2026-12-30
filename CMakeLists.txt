@@ -9,25 +9,25 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 add_compile_options(-Wall -Wextra -Wpedantic)
+if(MINGW)
+  add_compile_options(-Wa,-muse-unaligned-vector-move)
+endif()
+
+find_package(Threads REQUIRED)
 
 add_library(vectorforge INTERFACE)
 target_include_directories(vectorforge INTERFACE include)
+target_link_libraries(vectorforge INTERFACE Threads::Threads)
 
 enable_testing()
-add_executable(test_flat tests/test_flat.cpp)
-target_link_libraries(test_flat PRIVATE vectorforge)
-add_test(NAME test_flat COMMAND test_flat)
-
-
-add_executable(test_hnsw tests/test_hnsw.cpp)
-target_link_libraries(test_hnsw PRIVATE vectorforge)
-add_test(NAME test_hnsw COMMAND test_hnsw)
-
-
-add_executable(test_ivf tests/test_ivf.cpp)
-target_link_libraries(test_ivf PRIVATE vectorforge)
-add_test(NAME test_ivf COMMAND test_ivf)
-
+foreach(name test_flat test_hnsw test_ivf test_simd)
+  add_executable(${name} tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE vectorforge)
+  add_test(NAME ${name} COMMAND ${name})
+endforeach()
 
 add_executable(benchmark benchmarks/benchmark.cpp)
 target_link_libraries(benchmark PRIVATE vectorforge psapi)
+
+add_executable(simd_benchmark benchmarks/simd_benchmark.cpp)
+target_link_libraries(simd_benchmark PRIVATE vectorforge)

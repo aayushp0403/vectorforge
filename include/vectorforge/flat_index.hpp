@@ -9,6 +9,7 @@
 
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
+#include "vectorforge/aligned.hpp"
 
 namespace vectorforge {
 
@@ -65,7 +66,7 @@ private:
 
     std::size_t dim_;
     Metric metric_;
-    std::vector<float> data_;
+    AlignedVector data_;
 };
 
 }

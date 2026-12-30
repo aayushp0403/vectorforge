@@ -13,6 +13,8 @@
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/aligned.hpp"
+#include "vectorforge/bitset.hpp"
+#include "vectorforge/quant_common.hpp"
 
 namespace vectorforge {
 
@@ -131,6 +133,38 @@ public:
     template <class Archive>
     void serialize(Archive& archive) {
         archive(dim_, metric_, nlist_, size_, centroids_, lists_);
+    }
+
+    std::vector<Neighbor> search_filtered(std::span<const float> query, std::size_t k,
+                                          std::size_t nprobe, const Bitset& filter) const {
+        check_ready(query);
+        if (filter.size() != size_) {
+            throw std::invalid_argument("filter size mismatch");
+        }
+
+        const auto prepared = prepare(query);
+        std::vector<Neighbor> order;
+        order.reserve(nlist_);
+        for (std::size_t c = 0; c < nlist_; ++c) {
+            const float score = metric_ == Metric::InnerProduct
+                                    ? -dot(prepared, centroids_[c])
+                                    : l2_squared(prepared, centroids_[c]);
+            order.push_back({static_cast<std::uint32_t>(c), score});
+        }
+        const std::size_t probes = std::clamp<std::size_t>(nprobe, 1, nlist_);
+        std::partial_sort(order.begin(), order.begin() + probes, order.end(), Closer{});
+
+        TopK top(k);
+        for (std::size_t p = 0; p < probes; ++p) {
+            const List& list = lists_[order[p].id];
+            for (std::size_t i = 0; i < list.ids.size(); ++i) {
+                if (filter.test(list.ids[i])) {
+                    const std::span<const float> row(list.data.data() + i * dim_, dim_);
+                    top.push(list.ids[i], distance(metric_, query, row));
+                }
+            }
+        }
+        return top.take();
     }
 
 private:

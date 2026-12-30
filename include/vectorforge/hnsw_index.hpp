@@ -13,6 +13,8 @@
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/aligned.hpp"
+#include "vectorforge/bitset.hpp"
+#include "vectorforge/quant_common.hpp"
 
 namespace vectorforge {
 
@@ -90,6 +92,74 @@ public:
     void serialize(Archive& archive) {
         archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
                 links_);
+    }
+
+    std::vector<Neighbor> search_filtered(std::span<const float> query, std::size_t k,
+                                          std::size_t ef_search, const Bitset& filter,
+                                          double brute_force_below = 0.05) const {
+        check_dim(query);
+        if (filter.size() != size()) {
+            throw std::invalid_argument("filter size mismatch");
+        }
+        if (k == 0 || size() == 0) {
+            return {};
+        }
+
+        TopK top(k);
+        if (static_cast<double>(filter.count()) <=
+            brute_force_below * static_cast<double>(size())) {
+            for (std::uint32_t id = 0; id < size(); ++id) {
+                if (filter.test(id)) {
+                    top.push(id, distance(metric_, query, row(id)));
+                }
+            }
+            return top.take();
+        }
+
+        std::vector<Neighbor> entries{{entry_, distance(metric_, query, row(entry_))}};
+        for (int l = max_level_; l > 0; --l) {
+            entries = search_layer(query, entries, 1, l);
+        }
+
+        const std::size_t ef = std::max(ef_search, k);
+        const Closer closer;
+        std::vector<bool> visited(size(), false);
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
+
+        const auto consider = [&](const Neighbor& next) {
+            if (best.size() < ef || closer(next, best.top())) {
+                candidates.push(next);
+                if (filter.test(next.id)) {
+                    best.push(next);
+                    if (best.size() > ef) {
+                        best.pop();
+                    }
+                }
+            }
+        };
+
+        visited[entries.front().id] = true;
+        consider(entries.front());
+        while (!candidates.empty()) {
+            const Neighbor current = candidates.top();
+            candidates.pop();
+            if (best.size() >= ef && closer(best.top(), current)) {
+                break;
+            }
+            for (const std::uint32_t id : links_[current.id][0]) {
+                if (!visited[id]) {
+                    visited[id] = true;
+                    consider({id, distance(metric_, query, row(id))});
+                }
+            }
+        }
+
+        while (!best.empty()) {
+            top.push(best.top().id, best.top().distance);
+            best.pop();
+        }
+        return top.take();
     }
 
 private:

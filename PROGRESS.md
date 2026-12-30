@@ -15,5 +15,7 @@
 - [x] Step 6a: AVX2, aligned storage, batch queries, IVF memory fix
 - [x] Step 6b: SQ8 and IVF-PQ
 - [x] Step 6c: Serialization and memory-mapped loading
+- [x] Step 6d: Metadata filtering
+- [x] Step 6: Performance and memory upgrades
 - [ ] Step 7: Python bindings and FAISS comparison
 - [ ] Step 8: README and GitHub push

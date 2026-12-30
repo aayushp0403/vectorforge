@@ -10,6 +10,8 @@
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/aligned.hpp"
+#include "vectorforge/bitset.hpp"
+#include "vectorforge/quant_common.hpp"
 
 namespace vectorforge {
 
@@ -64,6 +66,22 @@ public:
         archive(dim_, metric_, data_);
     }
 
+    std::vector<Neighbor> search_filtered(std::span<const float> query, std::size_t k,
+                                          const Bitset& filter) const {
+        check_dim(query);
+        if (filter.size() != size()) {
+            throw std::invalid_argument("filter size mismatch");
+        }
+        TopK top(k);
+        for (std::size_t i = 0; i < size(); ++i) {
+            if (filter.test(i)) {
+                const std::span<const float> row(data_.data() + i * dim_, dim_);
+                top.push(static_cast<std::uint32_t>(i), distance(metric_, query, row));
+            }
+        }
+        return top.take();
+    }
+    
 private:
     void check_dim(std::span<const float> vector) const {
         if (vector.size() != dim_) {

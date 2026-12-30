@@ -10,7 +10,7 @@
 - [x] Step 1: Repo skeleton and sanity build
 - [x] Step 2: Distance metrics, FlatIndex, tests, Recall@K
 - [x] Step 3: HNSW
-- [ ] Step 4: IVF-Flat
+- [x] Step 4: IVF-Flat
 - [ ] Step 5: Benchmark runner
 - [ ] Step 6: AVX2, threading, SQ8, IVF-PQ, serialization, filtering
 - [ ] Step 7: Python bindings and FAISS comparison

@@ -3,10 +3,11 @@
 #include <cstdlib>
 #include <iostream>
 
-#define CHECK(cond)                                                        \
-    do {                                                                   \
-        if (!(cond)) {                                                     \
-            std::cerr << "FAILED line " << __LINE__ << ": " #cond << "\n"; \
-            std::exit(1);                                                  \
-        }                                                                  \
-    } while (0)
+inline void check(bool ok, const char* expression, int line) {
+    if (!ok) {
+        std::cerr << "FAILED line " << line << ": " << expression << "\n";
+        std::exit(1);
+    }
+}
+
+#define CHECK(cond) check((cond), #cond, __LINE__)

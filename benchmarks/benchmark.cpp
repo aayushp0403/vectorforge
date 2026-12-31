@@ -29,6 +29,7 @@ using Results = std::vector<std::vector<Neighbor>>;
 
 constexpr std::size_t kDim = 128;
 constexpr std::size_t kQueries = 1000;
+constexpr std::size_t kWarmup = 50;
 constexpr std::size_t kTop = 10;
 
 static std::vector<float> clustered_data(std::size_t count, unsigned seed) {
@@ -97,6 +98,10 @@ struct Run {
 
 template <class Search>
 static void measure(const Run& run, std::size_t param, Search search) {
+    for (std::size_t q = 0; q < kWarmup; ++q) {
+        static_cast<void>(search(row(run.queries, q)));
+    }
+
     Results found;
     std::vector<double> latencies;
     found.reserve(kQueries);
@@ -116,15 +121,17 @@ static void measure(const Run& run, std::size_t param, Search search) {
 
     const double recall = recall_at_k(run.truth, found, kTop);
     const double qps = 1000.0 * static_cast<double>(kQueries) / total_ms;
+    const double avg_ms = total_ms / static_cast<double>(kQueries);
     const double peak_mb = to_mb(memory().PeakWorkingSetSize);
 
     run.csv << run.index << ',' << run.count << ',' << param << ',' << recall << ',' << qps << ','
-            << percentile(latencies, 0.50) << ',' << percentile(latencies, 0.95) << ','
-            << percentile(latencies, 0.99) << ',' << run.build_seconds << ',' << peak_mb << ','
-            << peak_mb - run.baseline_mb << '\n';
+            << avg_ms << ',' << percentile(latencies, 0.50) << ','
+            << percentile(latencies, 0.95) << ',' << percentile(latencies, 0.99) << ','
+            << run.build_seconds << ',' << peak_mb << ',' << peak_mb - run.baseline_mb << '\n';
 
     std::cout << run.index << " n=" << run.count << " param=" << param << " recall@10=" << recall
-              << " qps=" << qps << " build_s=" << run.build_seconds << std::endl;
+              << " qps=" << qps << " avg_ms=" << avg_ms << " build_s=" << run.build_seconds
+              << std::endl;
 }
 
 int main(int argc, char** argv) {
@@ -154,7 +161,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (header) {
-            csv << "index,count,param,recall_at_10,qps,p50_ms,p95_ms,p99_ms,build_s,"
+            csv << "index,count,param,recall_at_10,qps,avg_ms,p50_ms,p95_ms,p99_ms,build_s,"
                    "peak_ram_mb,index_ram_mb\n";
         }
 

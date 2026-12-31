@@ -19,3 +19,9 @@ __pycache__/
 *.pdb
 
 .vscode/
+
+!benchmarks/results.csv
+
+!benchmarks/quant_results.csv
+
+!benchmarks/sift_compare_1000000.csv

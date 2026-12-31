@@ -27,14 +27,16 @@ template <class Kernel>
 static double nanoseconds(const std::vector<float>& data, std::size_t dim, Kernel kernel) {
     const std::size_t rows = data.size() / dim;
     const std::span<const float> query(data.data(), dim);
-    volatile float sink = 0.0f;
+    float total = 0.0f;
     const auto start = Clock::now();
     for (int repeat = 0; repeat < 200; ++repeat) {
         for (std::size_t i = 0; i < rows; ++i) {
-            sink = sink + kernel(query, std::span<const float>(data.data() + i * dim, dim));
+            total += kernel(query, std::span<const float>(data.data() + i * dim, dim));
         }
     }
     const std::chrono::duration<double, std::nano> elapsed = Clock::now() - start;
+    volatile float sink = total;
+    static_cast<void>(sink);
     return elapsed.count() / (200.0 * static_cast<double>(rows));
 }
 

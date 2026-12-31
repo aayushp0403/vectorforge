@@ -8,24 +8,36 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+COLORS = {"flat": "tab:blue", "hnsw": "tab:green", "ivfpq": "tab:purple"}
+NAMES = {"vectorforge": "VectorForge", "faiss": "FAISS"}
+INDEXES = {"flat": "Flat", "hnsw": "HNSW", "ivfpq": "IVF-PQ"}
+
 source = Path(sys.argv[1])
 series = defaultdict(list)
-with open(source) as f:
+count = 0
+with open(source, newline="") as f:
     for row in csv.DictReader(f):
+        count = int(row["count"])
         series[(row["library"], row["index"])].append(
             (float(row["recall_at_10"]), float(row["qps"])))
 
 plt.figure(figsize=(9, 6))
 for (library, index), points in series.items():
     recall, qps = zip(*points)
-    style = "-" if library == "vectorforge" else "--"
-    plt.plot(recall, qps, style, marker="o", label=f"{library} {index}")
+    ours = library == "vectorforge"
+    plt.plot(recall, qps, "-" if ours else "--", color=COLORS[index],
+             marker="o" if ours else "s", label=f"{NAMES[library]} {INDEXES[index]}")
+
+if count == 1_000_000:
+    title = "SIFT1M (1M x 128D, L2, 1 thread): VectorForge vs FAISS 1.16.1"
+else:
+    title = f"SIFT ({count:,} x 128D, L2, 1 thread): VectorForge vs FAISS 1.16.1"
 
 plt.xlabel("Recall@10")
-plt.ylabel("Queries per second (1 thread)")
+plt.ylabel("Queries per second (log scale)")
 plt.yscale("log")
-plt.grid(True, alpha=0.3)
+plt.grid(True, which="both", alpha=0.3)
 plt.legend()
-plt.title(source.stem)
+plt.title(title)
 plt.savefig(source.with_suffix(".png"), dpi=150, bbox_inches="tight")
 print(f"saved {source.with_suffix('.png')}")

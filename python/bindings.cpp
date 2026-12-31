@@ -1,18 +1,22 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl/filesystem.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vectorforge/batch.hpp"
+#include "vectorforge/bitset.hpp"
 #include "vectorforge/flat_index.hpp"
 #include "vectorforge/hnsw_index.hpp"
 #include "vectorforge/ivf_flat_index.hpp"
 #include "vectorforge/ivf_pq_index.hpp"
+#include "vectorforge/serialization.hpp"
 #include "vectorforge/sq8_index.hpp"
 
 namespace py = pybind11;
@@ -43,6 +47,21 @@ static Metric parse_metric(const std::string& name) {
         return Metric::Cosine;
     }
     throw std::invalid_argument("metric must be l2, ip or cosine");
+}
+
+static Bitset to_bitset(const py::array& mask, std::size_t length) {
+    if (mask.dtype().kind() != 'b' || mask.ndim() != 1 ||
+        static_cast<std::size_t>(mask.shape(0)) != length) {
+        throw std::invalid_argument("mask must be a 1D boolean array of length len(index)");
+    }
+    const auto values = mask.unchecked<bool, 1>();
+    Bitset filter(length);
+    for (std::size_t i = 0; i < length; ++i) {
+        if (values(static_cast<py::ssize_t>(i))) {
+            filter.set(i);
+        }
+    }
+    return filter;
 }
 
 template <class Index>
@@ -93,6 +112,22 @@ static py::class_<Bound<Index>> bind_common(py::module_& module, const char* nam
     py::class_<Bound<Index>> type(module, name);
     type.def("add", &add<Index>, py::arg("vectors"));
     type.def("__len__", [](const Bound<Index>& self) { return self.index.size(); });
+    type.def_property_readonly("dim", [](const Bound<Index>& self) { return self.dim; });
+    type.def(
+        "save",
+        [](Bound<Index>& self, const std::filesystem::path& path) {
+            const py::gil_scoped_release release;
+            save_index(self.index, path);
+        },
+        py::arg("path"));
+    type.def(
+        "load",
+        [](Bound<Index>& self, const std::filesystem::path& path) {
+            const py::gil_scoped_release release;
+            load_index(self.index, path);
+            self.dim = self.index.dim();
+        },
+        py::arg("path"));
     return type;
 }
 
@@ -133,6 +168,18 @@ PYBIND11_MODULE(vectorforge, module) {
              }),
              py::arg("dim"), py::arg("metric") = "l2");
     bind_exact(flat);
+    flat.def(
+        "search_filtered",
+        [](const Bound<FlatIndex>& self, const FloatArray& queries, std::size_t k,
+           const py::array& mask, std::size_t threads) {
+            const std::size_t count = self.rows(queries);
+            const float* data = queries.data();
+            const Bitset filter = to_bitset(mask, self.index.size());
+            return search_all(count, k, threads, [&](std::size_t q) {
+                return self.index.search_filtered({data + q * self.dim, self.dim}, k, filter);
+            });
+        },
+        py::arg("queries"), py::arg("k"), py::arg("mask"), py::arg("threads") = 1);
 
     auto sq8 = bind_common<Sq8Index>(module, "Sq8Index");
     sq8.def(py::init([](std::size_t dim, const std::string& metric) {
@@ -151,6 +198,21 @@ PYBIND11_MODULE(vectorforge, module) {
              py::arg("dim"), py::arg("metric") = "l2", py::arg("m") = 16,
              py::arg("ef_construction") = 200);
     bind_tunable(hnsw, "ef_search");
+    hnsw.def(
+        "search_filtered",
+        [](const Bound<HnswIndex>& self, const FloatArray& queries, std::size_t k,
+           std::size_t ef_search, const py::array& mask, double brute_force_below,
+           std::size_t threads) {
+            const std::size_t count = self.rows(queries);
+            const float* data = queries.data();
+            const Bitset filter = to_bitset(mask, self.index.size());
+            return search_all(count, k, threads, [&](std::size_t q) {
+                return self.index.search_filtered({data + q * self.dim, self.dim}, k, ef_search,
+                                                  filter, brute_force_below);
+            });
+        },
+        py::arg("queries"), py::arg("k"), py::arg("ef_search"), py::arg("mask"),
+        py::arg("brute_force_below") = 0.05, py::arg("threads") = 1);
 
     auto ivf = bind_common<IvfFlatIndex>(module, "IvfFlatIndex");
     ivf.def(py::init([](std::size_t dim, std::size_t nlist, const std::string& metric) {
@@ -159,6 +221,20 @@ PYBIND11_MODULE(vectorforge, module) {
             py::arg("dim"), py::arg("nlist"), py::arg("metric") = "l2");
     ivf.def("train", &train<IvfFlatIndex>, py::arg("vectors"));
     bind_tunable(ivf, "nprobe");
+    ivf.def(
+        "search_filtered",
+        [](const Bound<IvfFlatIndex>& self, const FloatArray& queries, std::size_t k,
+           std::size_t nprobe, const py::array& mask, std::size_t threads) {
+            const std::size_t count = self.rows(queries);
+            const float* data = queries.data();
+            const Bitset filter = to_bitset(mask, self.index.size());
+            return search_all(count, k, threads, [&](std::size_t q) {
+                return self.index.search_filtered({data + q * self.dim, self.dim}, k, nprobe,
+                                                  filter);
+            });
+        },
+        py::arg("queries"), py::arg("k"), py::arg("nprobe"), py::arg("mask"),
+        py::arg("threads") = 1);
 
     auto pq = bind_common<IvfPqIndex>(module, "IvfPqIndex");
     pq.def(py::init([](std::size_t dim, std::size_t nlist, std::size_t m,

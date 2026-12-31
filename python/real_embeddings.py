@@ -46,12 +46,12 @@ def evaluate(name, search):
     print(f"{name:26} recall@10={recall:.4f} qps={qps:.1f}", flush=True)
 
 
-flat = vf.FlatIndex(dim, "cosine")
+flat = vf.FlatIndex(dim, "ip")
 flat.add(base)
 evaluate("vectorforge flat", lambda: flat.search(queries, K)[1])
 evaluate("faiss flat", lambda: exact.search(queries, K)[1])
 
-hnsw = vf.HnswIndex(dim, "cosine")
+hnsw = vf.HnswIndex(dim, "ip")
 hnsw.add(base)
 ref_hnsw = faiss.IndexHNSWFlat(dim, 16, faiss.METRIC_INNER_PRODUCT)
 ref_hnsw.hnsw.efConstruction = 200
@@ -61,7 +61,7 @@ for ef in (16, 64, 256):
     evaluate(f"vectorforge hnsw ef={ef}", lambda: hnsw.search(queries, K, ef_search=ef)[1])
     evaluate(f"faiss hnsw ef={ef}", lambda: ref_hnsw.search(queries, K)[1])
 
-pq = vf.IvfPqIndex(dim, 128, 48, "cosine")
+pq = vf.IvfPqIndex(dim, 128, 48, "ip")
 pq.train(base)
 pq.add(base)
 quantizer = faiss.IndexFlatIP(dim)

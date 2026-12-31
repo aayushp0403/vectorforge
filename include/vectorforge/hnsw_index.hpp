@@ -31,7 +31,7 @@ public:
         }
         level_multiplier_ = 1.0 / std::log(static_cast<double>(m));
     }
-
+    std::size_t dim() const { return dim_; }
     std::size_t size() const { return links_.size(); }
 
     std::uint32_t add(std::span<const float> vector) {

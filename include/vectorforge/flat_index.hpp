@@ -31,7 +31,7 @@ public:
         data_.insert(data_.end(), prepared.begin(), prepared.end());
         return id;
     }
-
+    std::size_t dim() const { return dim_; }
     std::size_t size() const { return data_.size() / dim_; }
 
     std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const {

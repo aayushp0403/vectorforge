@@ -1,45 +1,161 @@
+import tempfile
+from pathlib import Path
+
 import numpy as np
-import faiss
+
 import vectorforge as vf
 
+DIM = 32
+K = 10
+
+root = Path(__file__).resolve().parents[1]
+cache = root / ".cache"
+cache.mkdir(exist_ok=True)
+
 rng = np.random.default_rng(1)
-data = rng.random((5000, 32), dtype=np.float32)
-queries = rng.random((100, 32), dtype=np.float32)
-
-reference = faiss.IndexFlatL2(32)
-reference.add(data)
-_, truth = reference.search(queries, 10)
+data = rng.random((5000, DIM), dtype=np.float32) - 0.5
+queries = rng.random((100, DIM), dtype=np.float32) - 0.5
 
 
-def recall(ids):
-    return np.mean([len(set(a) & set(b)) / 10 for a, b in zip(truth, ids)])
+def recall(truth, ids):
+    return np.mean([len(set(a) & set(b)) / K for a, b in zip(truth, ids)])
 
 
-flat = vf.FlatIndex(32)
-flat.add(data)
-sq8 = vf.Sq8Index(32)
-sq8.train(data)
-sq8.add(data)
-hnsw = vf.HnswIndex(32)
-hnsw.add(data)
-ivf = vf.IvfFlatIndex(32, nlist=64)
-ivf.train(data)
-ivf.add(data)
-pq = vf.IvfPqIndex(32, nlist=64, m=8)
-pq.train(data)
-pq.add(data)
+def raises(error, action):
+    try:
+        action()
+    except error:
+        return True
+    return False
 
-results = {
-    "flat": recall(flat.search(queries, 10)[1]),
-    "sq8": recall(sq8.search(queries, 10)[1]),
-    "hnsw": recall(hnsw.search(queries, 10, ef_search=100)[1]),
-    "ivf": recall(ivf.search(queries, 10, nprobe=64)[1]),
-    "ivfpq": recall(pq.search(queries, 10, nprobe=64)[1]),
-}
-for name, value in results.items():
-    print(f"{name}: recall@10={value:.3f}")
 
-assert results["flat"] > 0.999
-assert results["hnsw"] > 0.95
-assert results["ivf"] > 0.999
+def make(metric):
+    indexes = {
+        "flat": vf.FlatIndex(DIM, metric),
+        "sq8": vf.Sq8Index(DIM, metric),
+        "hnsw": vf.HnswIndex(DIM, metric),
+        "ivf": vf.IvfFlatIndex(DIM, nlist=64, metric=metric),
+        "ivfpq": vf.IvfPqIndex(DIM, nlist=64, m=8, metric=metric),
+    }
+    for index in indexes.values():
+        if hasattr(index, "train"):
+            index.train(data)
+        index.add(data)
+    return indexes
+
+
+def run(name, index, threads=1):
+    if name == "hnsw":
+        return index.search(queries, K, ef_search=200, threads=threads)
+    if name in ("ivf", "ivfpq"):
+        return index.search(queries, K, nprobe=64, threads=threads)
+    return index.search(queries, K, threads=threads)
+
+
+def check_exact():
+    flat = vf.FlatIndex(DIM)
+    flat.add(data)
+    ids = flat.search(queries, K)[1]
+    squared = ((queries[:, None, :] - data[None, :, :]) ** 2).sum(axis=2)
+    assert recall(np.argsort(squared, axis=1)[:, :K], ids) > 0.999
+
+
+def check_metric(metric):
+    indexes = make(metric)
+    truth = indexes["flat"].search(queries, K)[1]
+    limits = {
+        "flat": 0.999,
+        "sq8": 0.95,
+        "hnsw": 0.95 if metric == "l2" else 0.90,
+        "ivf": 0.999,
+        "ivfpq": 0.30,
+    }
+    for name, index in indexes.items():
+        distances, ids = run(name, index)
+        threaded_distances, threaded_ids = run(name, index, threads=4)
+        assert np.array_equal(ids, threaded_ids)
+        assert np.array_equal(distances, threaded_distances)
+        value = recall(truth, ids)
+        print(f"{metric:6} {name:5} recall@10={value:.3f}")
+        assert value >= limits[name]
+    return indexes
+
+
+def empty_like(name):
+    if name == "flat":
+        return vf.FlatIndex(2)
+    if name == "sq8":
+        return vf.Sq8Index(2)
+    if name == "hnsw":
+        return vf.HnswIndex(2)
+    if name == "ivf":
+        return vf.IvfFlatIndex(2, nlist=1)
+    return vf.IvfPqIndex(2, nlist=1, m=1)
+
+
+def check_persistence(indexes, folder):
+    for name, index in indexes.items():
+        path = folder / f"{name}.idx"
+        index.save(path)
+        loaded = empty_like(name)
+        loaded.load(str(path))
+        assert loaded.dim == DIM and len(loaded) == len(data)
+        distances, ids = run(name, index)
+        loaded_distances, loaded_ids = run(name, loaded)
+        assert np.array_equal(ids, loaded_ids)
+        assert np.array_equal(distances, loaded_distances)
+
+        wrong = empty_like("flat" if name != "flat" else "hnsw")
+        assert raises(RuntimeError, lambda: wrong.load(path))
+
+        content = path.read_bytes()
+        for corrupt in (content[: len(content) // 2], content + b"x", b"junk"):
+            path.write_bytes(corrupt)
+            assert raises(RuntimeError, lambda: loaded.load(path))
+        assert np.array_equal(run(name, loaded)[1], ids)
+
+        loaded.add(data[:1])
+        assert len(loaded) == len(data) + 1
+    print("save/load OK")
+
+
+def check_filtering(indexes):
+    flat, hnsw, ivf = indexes["flat"], indexes["hnsw"], indexes["ivf"]
+    for step in (2, 10):
+        mask = np.arange(len(data)) % step == 0
+        truth = flat.search_filtered(queries, K, mask)[1]
+        allowed = np.flatnonzero(mask)
+        squared = ((queries[:, None, :] - data[None, allowed, :]) ** 2).sum(axis=2)
+        assert recall(allowed[np.argsort(squared, axis=1)[:, :K]], truth) > 0.999
+
+        graph = hnsw.search_filtered(queries, K, 200, mask, brute_force_below=0.0, threads=4)[1]
+        brute = hnsw.search_filtered(queries, K, 200, mask, brute_force_below=1.0)[1]
+        probed = ivf.search_filtered(queries, K, 64, mask)[1]
+        for ids in (truth, graph, brute, probed):
+            assert (ids >= 0).all() and mask[ids].all()
+        assert np.array_equal(brute, truth)
+        assert np.array_equal(probed, truth)
+        value = recall(truth, graph)
+        print(f"filter 1/{step} hnsw graph recall@10={value:.3f}")
+        assert value >= 0.90
+
+    nothing = np.zeros(len(data), dtype=bool)
+    assert (flat.search_filtered(queries, K, nothing)[1] == -1).all()
+    assert (hnsw.search_filtered(queries, K, 50, nothing, brute_force_below=0.0)[1] == -1).all()
+    assert (ivf.search_filtered(queries, K, 4, nothing)[1] == -1).all()
+
+    for bad in (nothing[:-1], nothing.reshape(-1, 1), nothing.astype(np.int32)):
+        assert raises(ValueError, lambda: flat.search_filtered(queries, K, bad))
+        assert raises(ValueError, lambda: hnsw.search_filtered(queries, K, 50, bad))
+        assert raises(ValueError, lambda: ivf.search_filtered(queries, K, 4, bad))
+    print("filtering OK")
+
+
+check_exact()
+l2 = check_metric("l2")
+check_metric("cosine")
+check_metric("ip")
+with tempfile.TemporaryDirectory(dir=cache) as temporary:
+    check_persistence(l2, Path(temporary))
+check_filtering(make("l2"))
 print("Python bindings OK")

@@ -65,7 +65,7 @@ public:
             throw std::invalid_argument("dim must be positive");
         }
     }
-
+    std::size_t dim() const { return dim_; }
     std::size_t size() const { return codes_.size() / dim_; }
 
     std::size_t memory_bytes() const {

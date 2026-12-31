@@ -27,7 +27,7 @@ public:
             throw std::invalid_argument("invalid IVF parameters");
         }
     }
-
+    std::size_t dim() const { return dim_; }
     std::size_t size() const { return size_; }
 
     bool trained() const { return !centroids_.empty(); }

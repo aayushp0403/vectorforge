@@ -26,7 +26,7 @@ public:
         }
         sub_ = dim / m;
     }
-
+    std::size_t dim() const { return dim_; }
     std::size_t size() const { return size_; }
 
     std::size_t memory_bytes() const {

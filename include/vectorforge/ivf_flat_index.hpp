@@ -14,6 +14,7 @@
 #include "vectorforge/kmeans.hpp"
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/quant_common.hpp"
+#include "vectorforge/tombstones.hpp"
 
 namespace vectorforge {
 
@@ -27,8 +28,18 @@ public:
             throw std::invalid_argument("invalid IVF parameters");
         }
     }
+
     std::size_t dim() const { return dim_; }
+
     std::size_t size() const { return size_; }
+
+    bool remove(std::uint32_t id) { return tombstones_.remove(id); }
+
+    bool is_deleted(std::uint32_t id) const { return tombstones_.contains(id); }
+
+    std::size_t deleted_count() const { return tombstones_.count(); }
+
+    std::size_t active_size() const { return size() - deleted_count(); }
 
     bool trained() const { return !centroids_.empty(); }
 
@@ -57,6 +68,7 @@ public:
         List& list = lists_[nearest_row(centroids_, prepared, metric_)];
         list.ids.push_back(id);
         list.data.insert(list.data.end(), prepared.begin(), prepared.end());
+        tombstones_.append();
         ++size_;
         return id;
     }
@@ -77,7 +89,7 @@ public:
     }
 
     bool valid() const {
-        if (dim_ == 0 || nlist_ == 0 || !valid_metric(metric_)) {
+        if (dim_ == 0 || nlist_ == 0 || !valid_metric(metric_) || !tombstones_.valid(size_)) {
             return false;
         }
         if (centroids_.empty()) {
@@ -104,7 +116,7 @@ public:
 
     template <class Archive>
     void serialize(Archive& archive) {
-        archive(dim_, metric_, nlist_, size_, centroids_, lists_);
+        archive(dim_, metric_, nlist_, size_, centroids_, lists_, tombstones_);
     }
 
 private:
@@ -120,6 +132,9 @@ private:
 
     std::vector<Neighbor> scan(std::span<const float> query, std::size_t k, std::size_t nprobe,
                                const Bitset* filter) const {
+        if (active_size() == 0) {
+            return {};
+        }
         const auto prepared = prepare_vector(metric_, query);
         std::vector<Neighbor> order(nlist_);
         for (std::size_t c = 0; c < nlist_; ++c) {
@@ -130,15 +145,18 @@ private:
         const std::size_t probes = std::clamp<std::size_t>(nprobe, 1, nlist_);
         std::partial_sort(order.begin(), order.begin() + probes, order.end(), Closer{});
 
+        const bool pruned = tombstones_.count() > 0;
         TopK top(k);
         for (std::size_t p = 0; p < probes; ++p) {
             const List& list = lists_[order[p].id];
             for (std::size_t i = 0; i < list.ids.size(); ++i) {
-                if (filter != nullptr && !filter->test(list.ids[i])) {
+                const std::uint32_t id = list.ids[i];
+                if ((pruned && tombstones_.test(id)) ||
+                    (filter != nullptr && !filter->test(id))) {
                     continue;
                 }
                 const std::span<const float> row(list.data.data() + i * dim_, dim_);
-                top.push(list.ids[i], prepared_distance(metric_, prepared, row));
+                top.push(id, prepared_distance(metric_, prepared, row));
             }
         }
         return top.take();
@@ -160,6 +178,7 @@ private:
     std::size_t size_ = 0;
     std::vector<float> centroids_;
     std::vector<List> lists_;
+    Tombstones tombstones_;
 };
 
 }

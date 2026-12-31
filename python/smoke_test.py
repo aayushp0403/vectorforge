@@ -150,12 +150,73 @@ def check_filtering(indexes):
         assert raises(ValueError, lambda: ivf.search_filtered(queries, K, 4, bad))
     print("filtering OK")
 
+def check_deletion(folder):
+    indexes = make("l2")
+    for name, index in indexes.items():
+        ids = run(name, index)[1]
+        first = int(ids[0, 0])
+        assert index.remove(first) and not index.remove(first)
+        victims = np.unique(ids[:10])
+        assert index.remove_ids(victims) == len(victims) - 1
+        assert all(index.is_deleted(int(i)) for i in victims)
+        assert len(index) == len(data)
+        assert index.deleted_count == len(victims)
+        assert index.active_size == len(data) - len(victims)
 
+    truth = run("flat", indexes["flat"])[1]
+    removed = [i for i in range(len(data)) if indexes["flat"].is_deleted(i)]
+    for name, index in indexes.items():
+        index.remove_ids(removed)
+        ids = run(name, index)[1]
+        assert (ids >= 0).all() and not np.isin(ids, removed).any()
+        value = recall(truth, ids)
+        print(f"deleted {name:5} recall@10={value:.3f}")
+        assert value >= (0.30 if name == "ivfpq" else 0.95)
+
+        path = folder / f"{name}_deleted.idx"
+        index.save(path)
+        loaded = empty_like(name)
+        loaded.load(path)
+        assert loaded.deleted_count == index.deleted_count
+        assert np.array_equal(run(name, loaded)[1], ids)
+
+        new_id = len(index)
+        index.add(queries[:1])
+        assert not index.is_deleted(new_id)
+        if name != "ivfpq":
+            assert run(name, index)[1][0, 0] == new_id
+
+    mask = np.arange(len(indexes["flat"])) % 2 == 0
+    flat, hnsw, ivf = indexes["flat"], indexes["hnsw"], indexes["ivf"]
+    for found in (
+        flat.search_filtered(queries, K, mask)[1],
+        hnsw.search_filtered(queries, K, 200, mask, brute_force_below=0.0)[1],
+        hnsw.search_filtered(queries, K, 200, mask)[1],
+        ivf.search_filtered(queries, K, 64, mask)[1],
+    ):
+        assert (found >= 0).all() and mask[found].all()
+        assert not np.isin(found, removed).any()
+
+    for name, index in indexes.items():
+        before = index.deleted_count
+        assert raises(IndexError, lambda: index.remove(-1))
+        assert raises(IndexError, lambda: index.remove(len(index)))
+        assert raises(IndexError, lambda: index.is_deleted(len(index)))
+        live = next(i for i in range(len(index)) if not index.is_deleted(i))
+        assert raises(IndexError, lambda: index.remove_ids([live, len(index)]))
+        assert raises(ValueError, lambda: index.remove_ids([1.5]))
+        assert raises(ValueError, lambda: index.remove_ids(np.zeros((2, 2), dtype=int)))
+        assert index.deleted_count == before and index.remove_ids([]) == 0
+        index.remove_ids(np.arange(len(index)))
+        assert index.active_size == 0
+        assert (run(name, index)[1] == -1).all()
+    print("deletion OK")
 check_exact()
 l2 = check_metric("l2")
 check_metric("cosine")
 check_metric("ip")
 with tempfile.TemporaryDirectory(dir=cache) as temporary:
     check_persistence(l2, Path(temporary))
+    check_deletion(Path(temporary))
 check_filtering(make("l2"))
 print("Python bindings OK")

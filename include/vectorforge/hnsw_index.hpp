@@ -15,6 +15,7 @@
 #include "vectorforge/distance.hpp"
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/quant_common.hpp"
+#include "vectorforge/tombstones.hpp"
 #include "vectorforge/visited.hpp"
 
 namespace vectorforge {
@@ -31,8 +32,18 @@ public:
         }
         level_multiplier_ = 1.0 / std::log(static_cast<double>(m));
     }
+
     std::size_t dim() const { return dim_; }
+
     std::size_t size() const { return links_.size(); }
+
+    bool remove(std::uint32_t id) { return tombstones_.remove(id); }
+
+    bool is_deleted(std::uint32_t id) const { return tombstones_.contains(id); }
+
+    std::size_t deleted_count() const { return tombstones_.count(); }
+
+    std::size_t active_size() const { return size() - deleted_count(); }
 
     std::uint32_t add(std::span<const float> vector) {
         check_dim(vector);
@@ -41,6 +52,7 @@ public:
         const auto prepared = prepare_vector(metric_, vector);
         data_.insert(data_.end(), prepared.begin(), prepared.end());
         links_.emplace_back(level + 1);
+        tombstones_.append();
 
         if (id == 0) {
             entry_ = id;
@@ -76,18 +88,27 @@ public:
     std::vector<Neighbor> search(std::span<const float> query, std::size_t k,
                                  std::size_t ef_search) const {
         check_dim(query);
-        if (k == 0 || size() == 0) {
+        if (k == 0 || active_size() == 0) {
             return {};
         }
 
         const auto prepared = prepare_vector(metric_, query);
-        std::vector<Neighbor> entries{descend(prepared)};
-        entries = search_layer(prepared, entries, std::max(ef_search, k), 0);
-        if (entries.size() > k) {
-            entries.resize(k);
-            entries.shrink_to_fit();
+        if (tombstones_.count() == 0) {
+            std::vector<Neighbor> entries{descend(prepared)};
+            entries = search_layer(prepared, entries, std::max(ef_search, k), 0);
+            if (entries.size() > k) {
+                entries.resize(k);
+                entries.shrink_to_fit();
+            }
+            return entries;
         }
-        return entries;
+
+        const auto accept = [&](std::uint32_t id) { return !tombstones_.test(id); };
+        if (static_cast<double>(active_size()) <=
+            kDeletedBruteForce * static_cast<double>(size())) {
+            return scan(prepared, k, accept);
+        }
+        return beam(prepared, k, std::max(ef_search, k), accept);
     }
 
     std::vector<Neighbor> search_filtered(std::span<const float> query, std::size_t k,
@@ -97,61 +118,29 @@ public:
         if (filter.size() != size()) {
             throw std::invalid_argument("filter size mismatch");
         }
-        if (k == 0 || size() == 0) {
+        if (k == 0 || active_size() == 0) {
             return {};
         }
 
         const auto prepared = prepare_vector(metric_, query);
-        TopK top(k);
-        if (static_cast<double>(filter.count()) <=
-            brute_force_below * static_cast<double>(size())) {
-            for (std::uint32_t id = 0; id < size(); ++id) {
-                if (filter.test(id)) {
-                    top.push(id, prepared_distance(metric_, prepared, row(id)));
-                }
-            }
-            return top.take();
-        }
-
-        const Neighbor entry = descend(prepared);
-        const std::size_t ef = std::max(ef_search, k);
-        const Closer closer;
-        VisitedSet& visited = thread_visited(size());
-        std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
-        std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
-
-        const auto consider = [&](const Neighbor& next) {
-            if (best.size() < ef || closer(next, best.top())) {
-                candidates.push(next);
-                if (filter.test(next.id)) {
-                    best.push(next);
-                    if (best.size() > ef) {
-                        best.pop();
-                    }
-                }
-            }
+        const bool pruned = tombstones_.count() > 0;
+        const auto accept = [&](std::uint32_t id) {
+            return filter.test(id) && !(pruned && tombstones_.test(id));
         };
 
-        visited.insert(entry.id);
-        consider(entry);
-        while (!candidates.empty()) {
-            const Neighbor current = candidates.top();
-            candidates.pop();
-            if (best.size() >= ef && closer(best.top(), current)) {
-                break;
-            }
-            for (const std::uint32_t id : links_[current.id][0]) {
-                if (visited.insert(id)) {
-                    consider({id, prepared_distance(metric_, prepared, row(id))});
-                }
+        const double limit = brute_force_below * static_cast<double>(size());
+        std::size_t allowed = pruned ? 0 : filter.count();
+        if (pruned) {
+            for (std::uint32_t id = 0;
+                 id < size() && static_cast<double>(allowed) <= limit; ++id) {
+                allowed += accept(id) ? 1 : 0;
             }
         }
 
-        while (!best.empty()) {
-            top.push(best.top().id, best.top().distance);
-            best.pop();
+        if (static_cast<double>(allowed) <= limit) {
+            return scan(prepared, k, accept);
         }
-        return top.take();
+        return beam(prepared, k, std::max(ef_search, k), accept);
     }
 
     bool valid() const {
@@ -160,7 +149,8 @@ public:
             return false;
         }
         const std::size_t count = links_.size();
-        if (data_.size() % dim_ != 0 || data_.size() / dim_ != count) {
+        if (data_.size() % dim_ != 0 || data_.size() / dim_ != count ||
+            !tombstones_.valid(count)) {
             return false;
         }
         if (count == 0) {
@@ -188,10 +178,12 @@ public:
     template <class Archive>
     void serialize(Archive& archive) {
         archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
-                links_);
+                tombstones_, links_);
     }
 
 private:
+    static constexpr double kDeletedBruteForce = 0.05;
+
     struct Farther {
         bool operator()(const Neighbor& a, const Neighbor& b) const { return Closer{}(b, a); }
     };
@@ -230,6 +222,61 @@ private:
             entry = greedy_closest(query, entry, l);
         }
         return entry;
+    }
+
+    template <class Accept>
+    std::vector<Neighbor> scan(std::span<const float> query, std::size_t k, Accept accept) const {
+        TopK top(k);
+        for (std::uint32_t id = 0; id < size(); ++id) {
+            if (accept(id)) {
+                top.push(id, prepared_distance(metric_, query, row(id)));
+            }
+        }
+        return top.take();
+    }
+
+    template <class Accept>
+    std::vector<Neighbor> beam(std::span<const float> query, std::size_t k, std::size_t ef,
+                               Accept accept) const {
+        const Neighbor entry = descend(query);
+        const Closer closer;
+        VisitedSet& visited = thread_visited(size());
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
+
+        const auto consider = [&](const Neighbor& next) {
+            if (best.size() < ef || closer(next, best.top())) {
+                candidates.push(next);
+                if (accept(next.id)) {
+                    best.push(next);
+                    if (best.size() > ef) {
+                        best.pop();
+                    }
+                }
+            }
+        };
+
+        visited.insert(entry.id);
+        consider(entry);
+        while (!candidates.empty()) {
+            const Neighbor current = candidates.top();
+            candidates.pop();
+            if (best.size() >= ef && closer(best.top(), current)) {
+                break;
+            }
+            for (const std::uint32_t id : links_[current.id][0]) {
+                if (visited.insert(id)) {
+                    consider({id, prepared_distance(metric_, query, row(id))});
+                }
+            }
+        }
+
+        TopK top(k);
+        while (!best.empty()) {
+            top.push(best.top().id, best.top().distance);
+            best.pop();
+        }
+        return top.take();
     }
 
     std::vector<Neighbor> search_layer(std::span<const float> query,
@@ -324,6 +371,7 @@ private:
     std::uint32_t entry_ = 0;
     int max_level_ = 0;
     AlignedVector data_;
+    Tombstones tombstones_;
     std::vector<std::vector<std::vector<std::uint32_t>>> links_;
 };
 

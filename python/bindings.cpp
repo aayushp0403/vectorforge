@@ -106,7 +106,34 @@ static py::tuple search_all(std::size_t queries, std::size_t k, std::size_t thre
     }
     return py::make_tuple(distances, ids);
 }
+template <class Index>
+static std::uint32_t checked_id(const Bound<Index>& self, std::int64_t id) {
+    if (id < 0 || static_cast<std::size_t>(id) >= self.index.size()) {
+        throw py::index_error("id out of range");
+    }
+    return static_cast<std::uint32_t>(id);
+}
 
+template <class Index>
+static std::size_t remove_ids(Bound<Index>& self, const py::object& ids) {
+    const py::array values = py::array::ensure(ids);
+    if (!values || values.ndim() != 1 ||
+        (values.size() > 0 && values.dtype().kind() != 'i' && values.dtype().kind() != 'u')) {
+        throw std::invalid_argument("ids must be a 1D sequence of integers");
+    }
+    const auto converted = py::array_t<std::int64_t, py::array::forcecast>::ensure(values);
+    const auto view = converted.template unchecked<1>();
+
+    std::vector<std::uint32_t> checked;
+    for (py::ssize_t i = 0; i < view.shape(0); ++i) {
+        checked.push_back(checked_id(self, view(i)));
+    }
+    std::size_t removed = 0;
+    for (const std::uint32_t id : checked) {
+        removed += self.index.remove(id) ? 1 : 0;
+    }
+    return removed;
+}
 template <class Index>
 static py::class_<Bound<Index>> bind_common(py::module_& module, const char* name) {
     py::class_<Bound<Index>> type(module, name);
@@ -128,6 +155,25 @@ static py::class_<Bound<Index>> bind_common(py::module_& module, const char* nam
             self.dim = self.index.dim();
         },
         py::arg("path"));
+    type.def(
+        "remove",
+        [](Bound<Index>& self, std::int64_t id) {
+            return self.index.remove(checked_id(self, id));
+        },
+        py::arg("id"));
+    type.def("remove_ids", &remove_ids<Index>, py::arg("ids"));
+    type.def(
+        "is_deleted",
+        [](const Bound<Index>& self, std::int64_t id) {
+            return self.index.is_deleted(checked_id(self, id));
+        },
+        py::arg("id"));
+    type.def_property_readonly("active_size", [](const Bound<Index>& self) {
+        return self.index.active_size();
+    });
+    type.def_property_readonly("deleted_count", [](const Bound<Index>& self) {
+        return self.index.deleted_count();
+    });
     return type;
 }
 

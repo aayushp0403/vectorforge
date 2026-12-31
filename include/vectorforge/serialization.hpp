@@ -15,7 +15,7 @@
 
 namespace vectorforge {
 
-constexpr std::uint32_t kIndexMagic = 0x32494656;
+constexpr std::uint32_t kIndexMagic = 0x33494656;
 
 class Writer {
 public:

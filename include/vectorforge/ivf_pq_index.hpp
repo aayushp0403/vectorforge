@@ -11,6 +11,7 @@
 
 #include "vectorforge/kmeans.hpp"
 #include "vectorforge/quant_common.hpp"
+#include "vectorforge/tombstones.hpp"
 
 namespace vectorforge {
 
@@ -26,11 +27,21 @@ public:
         }
         sub_ = dim / m;
     }
+
     std::size_t dim() const { return dim_; }
+
     std::size_t size() const { return size_; }
 
+    bool remove(std::uint32_t id) { return tombstones_.remove(id); }
+
+    bool is_deleted(std::uint32_t id) const { return tombstones_.contains(id); }
+
+    std::size_t deleted_count() const { return tombstones_.count(); }
+
+    std::size_t active_size() const { return size() - deleted_count(); }
+
     std::size_t memory_bytes() const {
-        return size_ * (m_ + sizeof(std::uint32_t)) +
+        return size_ * (m_ + sizeof(std::uint32_t) + 1) +
                (centroids_.size() + codebooks_.size()) * sizeof(float);
     }
 
@@ -93,6 +104,7 @@ public:
             const std::span<const float> part(residual.data() + s * sub_, sub_);
             list.codes.push_back(static_cast<std::uint8_t>(nearest_row(book(s), part)));
         }
+        tombstones_.append();
         ++size_;
         return id;
     }
@@ -100,8 +112,12 @@ public:
     std::vector<Neighbor> search(std::span<const float> query, std::size_t k,
                                  std::size_t nprobe) const {
         check_ready(query);
+        if (active_size() == 0) {
+            return {};
+        }
         const auto prepared = prepare_vector(metric_, query);
         const bool l2 = metric_ == Metric::L2;
+        const bool pruned = tombstones_.count() > 0;
 
         std::vector<Neighbor> cells(nlist_);
         for (std::size_t c = 0; c < nlist_; ++c) {
@@ -138,6 +154,9 @@ public:
             }
 
             for (std::size_t i = 0; i < list.ids.size(); ++i) {
+                if (pruned && tombstones_.test(list.ids[i])) {
+                    continue;
+                }
                 const std::uint8_t* code = list.codes.data() + i * m_;
                 float total = base;
                 for (std::size_t s = 0; s < m_; ++s) {
@@ -151,7 +170,7 @@ public:
 
     bool valid() const {
         if (dim_ == 0 || nlist_ == 0 || m_ == 0 || dim_ % m_ != 0 || sub_ != dim_ / m_ ||
-            !valid_metric(metric_)) {
+            !valid_metric(metric_) || !tombstones_.valid(size_)) {
             return false;
         }
         if (codebooks_.empty()) {
@@ -179,7 +198,8 @@ public:
 
     template <class Archive>
     void serialize(Archive& archive) {
-        archive(dim_, metric_, nlist_, m_, sub_, size_, centroids_, codebooks_, lists_);
+        archive(dim_, metric_, nlist_, m_, sub_, size_, centroids_, codebooks_, lists_,
+                tombstones_);
     }
 
 private:
@@ -240,6 +260,7 @@ private:
     std::vector<float> centroids_;
     std::vector<float> codebooks_;
     std::vector<List> lists_;
+    Tombstones tombstones_;
 };
 
 }

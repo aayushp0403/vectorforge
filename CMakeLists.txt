@@ -20,7 +20,7 @@ target_include_directories(vectorforge INTERFACE include)
 target_link_libraries(vectorforge INTERFACE Threads::Threads)
 
 enable_testing()
-foreach(name test_flat test_hnsw test_ivf test_simd test_quant test_io test_filter)
+foreach(name test_flat test_hnsw test_ivf test_simd test_quant test_io test_filter test_delete)
   add_executable(${name} tests/${name}.cpp)
   target_link_libraries(${name} PRIVATE vectorforge)
   add_test(NAME ${name} COMMAND ${name})

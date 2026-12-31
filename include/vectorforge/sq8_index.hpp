@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vectorforge/quant_common.hpp"
+#include "vectorforge/tombstones.hpp"
 
 namespace vectorforge {
 
@@ -60,16 +61,28 @@ __attribute__((target("avx2,fma"))) inline float sq8_dot_avx2(const float* query
 
 class Sq8Index {
 public:
+    static constexpr std::uint32_t kTypeId = 4;
+
     Sq8Index(std::size_t dim, Metric metric) : dim_(dim), metric_(metric) {
         if (dim == 0) {
             throw std::invalid_argument("dim must be positive");
         }
     }
+
     std::size_t dim() const { return dim_; }
+
     std::size_t size() const { return codes_.size() / dim_; }
 
+    bool remove(std::uint32_t id) { return tombstones_.remove(id); }
+
+    bool is_deleted(std::uint32_t id) const { return tombstones_.contains(id); }
+
+    std::size_t deleted_count() const { return tombstones_.count(); }
+
+    std::size_t active_size() const { return size() - deleted_count(); }
+
     std::size_t memory_bytes() const {
-        return codes_.size() + (min_.size() + step_.size()) * sizeof(float);
+        return codes_.size() + size() + (min_.size() + step_.size()) * sizeof(float);
     }
 
     void train(std::span<const float> data) {
@@ -103,33 +116,41 @@ public:
             codes_.push_back(
                 static_cast<std::uint8_t>(std::clamp(std::round(level), 0.0f, 255.0f)));
         }
+        tombstones_.append();
         return id;
     }
 
     std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const {
         check_ready(query);
+        if (active_size() == 0) {
+            return {};
+        }
         const auto prepared = prepare_vector(metric_, query);
+        const bool pruned = tombstones_.count() > 0;
         TopK top(k);
         for (std::size_t i = 0; i < size(); ++i) {
+            if (pruned && tombstones_.test(i)) {
+                continue;
+            }
             top.push(static_cast<std::uint32_t>(i), score(prepared, codes_.data() + i * dim_));
         }
         return top.take();
     }
 
-    static constexpr std::uint32_t kTypeId = 4;
     bool valid() const {
         if (dim_ == 0 || !valid_metric(metric_)) {
             return false;
         }
         if (min_.empty()) {
-            return step_.empty() && codes_.empty();
+            return step_.empty() && codes_.empty() && tombstones_.valid(0);
         }
-        return min_.size() == dim_ && step_.size() == dim_ && codes_.size() % dim_ == 0;
+        return min_.size() == dim_ && step_.size() == dim_ && codes_.size() % dim_ == 0 &&
+               tombstones_.valid(size());
     }
 
     template <class Archive>
     void serialize(Archive& archive) {
-        archive(dim_, metric_, min_, step_, codes_);
+        archive(dim_, metric_, min_, step_, codes_, tombstones_);
     }
 
 private:
@@ -172,6 +193,7 @@ private:
     std::vector<float> min_;
     std::vector<float> step_;
     std::vector<std::uint8_t> codes_;
+    Tombstones tombstones_;
 };
 
 }

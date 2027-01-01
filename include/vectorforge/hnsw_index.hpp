@@ -16,6 +16,7 @@
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/quant_common.hpp"
 #include "vectorforge/tombstones.hpp"
+#include "vectorforge/trace.hpp"
 #include "vectorforge/visited.hpp"
 
 namespace vectorforge {
@@ -180,7 +181,118 @@ public:
         archive(dim_, metric_, m_, ef_construction_, level_multiplier_, entry_, max_level_, data_,
                 tombstones_, links_);
     }
+    int max_level() const { return max_level_; }
 
+    std::uint32_t entry_point() const {
+        if (size() == 0) {
+            throw std::out_of_range("index is empty");
+        }
+        return entry_;
+    }
+
+    int node_level(std::uint32_t id) const {
+        return static_cast<int>(links_.at(id).size()) - 1;
+    }
+
+    const std::vector<std::uint32_t>& neighbors(std::uint32_t id, int level) const {
+        return links_.at(id).at(static_cast<std::size_t>(level));
+    }
+
+    HnswTrace search_trace(std::span<const float> query, std::size_t k,
+                           std::size_t ef_search) const {
+        check_dim(query);
+        HnswTrace trace;
+        if (k == 0 || active_size() == 0) {
+            return trace;
+        }
+        const auto prepared = prepare_vector(metric_, query);
+        const auto measure = [&](std::uint32_t id) {
+            ++trace.distance_evals;
+            return Neighbor{id, prepared_distance(metric_, prepared, row(id))};
+        };
+        TopK top(k);
+
+        if (tombstones_.count() > 0 &&
+            static_cast<double>(active_size()) <=
+                kDeletedBruteForce * static_cast<double>(size())) {
+            trace.used_fallback = true;
+            for (std::uint32_t id = 0; id < size(); ++id) {
+                if (tombstones_.test(id)) {
+                    continue;
+                }
+                const Neighbor next = measure(id);
+                trace.steps.push_back({0, -1, id, next.distance, StepKind::FallbackScan});
+                top.push(id, next.distance);
+            }
+            trace.results = top.take();
+            return trace;
+        }
+
+        const Closer closer;
+        Neighbor entry = measure(entry_);
+        trace.steps.push_back(
+            {max_level_, -1, entry_, entry.distance, StepKind::EntryPoint});
+        for (int l = max_level_; l > 0; --l) {
+            bool moved = true;
+            while (moved) {
+                moved = false;
+                const std::uint32_t origin = entry.id;
+                for (const std::uint32_t id : links_[origin][l]) {
+                    const Neighbor next = measure(id);
+                    if (closer(next, entry)) {
+                        entry = next;
+                        moved = true;
+                        trace.steps.push_back({l, static_cast<std::int64_t>(origin), id,
+                                               next.distance, StepKind::GreedyHop});
+                    }
+                }
+            }
+        }
+
+        const std::size_t ef = std::max(ef_search, k);
+        VisitedSet& visited = thread_visited(size());
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Farther> candidates;
+        std::priority_queue<Neighbor, std::vector<Neighbor>, Closer> best;
+
+        const auto consider = [&](const Neighbor& next) {
+            if (best.size() < ef || closer(next, best.top())) {
+                candidates.push(next);
+                if (!tombstones_.test(next.id)) {
+                    best.push(next);
+                    if (best.size() > ef) {
+                        best.pop();
+                    }
+                }
+            }
+        };
+
+        visited.insert(entry.id);
+        trace.steps.push_back({0, -1, entry.id, entry.distance, StepKind::Layer0Visit});
+        consider(entry);
+        while (!candidates.empty()) {
+            const Neighbor current = candidates.top();
+            candidates.pop();
+            if (best.size() >= ef && closer(best.top(), current)) {
+                break;
+            }
+            for (const std::uint32_t id : links_[current.id][0]) {
+                if (!visited.insert(id)) {
+                    continue;
+                }
+                const Neighbor next = measure(id);
+                trace.steps.push_back({0, static_cast<std::int64_t>(current.id), id,
+                                       next.distance, StepKind::Layer0Visit});
+                consider(next);
+            }
+        }
+
+        while (!best.empty()) {
+            top.push(best.top().id, best.top().distance);
+            best.pop();
+        }
+        trace.results = top.take();
+        return trace;
+    }
 private:
     static constexpr double kDeletedBruteForce = 0.05;
 

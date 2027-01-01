@@ -28,4 +28,6 @@
 - [x] DESIGN.md
 - [x] README.md
 - [x] LICENSE
+- [x] Dynamic tombstone deletion
+- [x] Interactive 2D search visualizer
 - [ ] Demo video (record and add link to README.md)

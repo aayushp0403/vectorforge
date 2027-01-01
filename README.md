@@ -15,13 +15,15 @@ Design, algorithms and analysis: [DESIGN.md](DESIGN.md)
 - Multithreaded batch search
 - Binary save/load and memory-mapped raw vectors
 - Metadata filtering for Flat, HNSW and IVF-Flat
+- Dynamic insert and tombstone deletion on all five indexes
 - pybind11 bindings
 - Command-line and local web search application
+- Interactive 2D visualizer for HNSW and IVF-Flat search
 
 ## Repository layout
 ```text
 include/vectorforge/   C++ core (header-only)
-python/                bindings, smoke test, search app, comparison and plot scripts
+python/                bindings, smoke test, search app, visualizer, comparison and plot scripts
 tests/                 CTest programs
 benchmarks/            C++ benchmarks, result CSVs, plots
 ```
@@ -56,7 +58,10 @@ int main() {
     allowed.set(2);
     const auto filtered = loaded.search_filtered(query, 2, 64, allowed);
 
-    return nearest.size() == 2 && filtered.size() == 2 ? 0 : 1;
+    loaded.remove(1);
+    const std::size_t remaining = loaded.active_size();
+
+    return nearest.size() == 2 && filtered.size() == 2 && remaining == 2 ? 0 : 1;
 }
 ```
 
@@ -80,6 +85,10 @@ loaded.load("example.idx")
 
 mask = np.arange(len(loaded)) % 2 == 0
 distances, ids = loaded.search_filtered(queries, 10, 64, mask)
+
+loaded.remove(3)
+loaded.remove_ids([5, 7])
+print(loaded.active_size, loaded.deleted_count, loaded.is_deleted(3))
 ```
 
 ## Practical application: semantic document search
@@ -98,9 +107,18 @@ $py="$PWD\.venv\Scripts\python.exe"
 
 For the first query above, HNSW took 0.325 ms against 1.454 ms for exact search (4.47x), with the same top 5. Saved indexes reload from disk in about 20 ms, against 5.62 s to build the HNSW index. Category filters cover about 5% of documents and are scanned exactly, so they show no speedup over Flat.
 
+## Interactive search visualizer
+`python/visualize_search.py` shows HNSW and IVF-Flat search on 2D clustered points, step by step, next to exact results. You can also insert and delete points live.
+
+```powershell
+& $py python\visualize_search.py --port 8001
+```
+
+Open `http://127.0.0.1:8001`. Options: `--points`, `--clusters`, `--seed` and `--host`. It has no authentication, so keep it on localhost.
+
 ## Benchmarks and analysis
 
-**Hardware:** AMD Ryzen 7 7435HS (8 cores, 16 threads), 15.8 GB RAM, Windows, GCC 16.2.0, Release build. Timings are single runs on one laptop and vary between runs.
+**Hardware:** AMD Ryzen 7 7435HS (8 cores, 16 threads), 15.8 GB RAM, Windows, GCC 16.2.0, Release build. Timings are single runs on one laptop and vary between runs. The benchmark tables were measured with no deletions, before tombstone support was added.
 
 ### Scaling
 Synthetic clustered data, 128 dimensions, L2, 1,000 queries, 1 thread. HNSW uses ef=100 and IVF-Flat nprobe=16. Memory is the measured process working-set increase.
@@ -162,7 +180,7 @@ Exact recall of 0.9991 in both libraries is likely due to distance ties at the 1
 | IVF-PQ | nprobe=64 | 0.5960 | 2963.6 | 0.6186 | 2787.4 |
 
 ### Quantization
-100k vectors, 128 dimensions. Memory is computed vector storage.
+100k vectors, 128 dimensions. Memory is computed vector storage, without the 1 tombstone byte per vector added later.
 
 | Index | Recall@10 | QPS | Vector MB |
 |---|---|---|---|
@@ -248,7 +266,8 @@ curl.exe -L -C - --create-dirs -o data\sift-128-euclidean.hdf5 http://ann-benchm
 ## Limitations
 - Windows only
 - Single-threaded index construction
-- No deletion or update
+- Deletion uses tombstones: no compaction yet, and no in-place update
+- One writer only: do not add or remove while another thread searches the same index
 - No filtering for SQ8 or IVF-PQ
 - Loading an index copies it into memory
 - FAISS is faster at exact search and, on SIFT1M, at HNSW search

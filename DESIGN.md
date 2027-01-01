@@ -6,7 +6,7 @@ VectorForge is a header-only C++20 vector search library. A pybind11 module expo
 
 ```text
 include/vectorforge/   C++ core (header-only)
-python/                bindings, smoke test, search app, comparison and plot scripts
+python/                bindings, smoke test, search app, visualizer, comparison and plot scripts
 tests/                 CTest programs
 benchmarks/            C++ benchmarks, result CSVs, plots
 CMakeLists.txt         build definition
@@ -67,15 +67,25 @@ Queries are not quantized (asymmetric distance). For L2 a lookup table is built 
 
 PQ distances are approximate. `rerank()` recomputes exact distances for the top candidates from raw vectors, which can live in a memory-mapped file.
 
+### Tombstone deletion
+All five indexes share `Tombstones` (`tombstones.hpp`): one byte per slot and a deleted count. `remove(id)` is O(1). It returns false if the ID is already deleted and throws if it is out of range. `size()` still counts every slot, so IDs and filter lengths do not change. `active_size()` excludes deleted slots. New vectors get new IDs.
+
+Flat, SQ8 and both IVF indexes skip deleted IDs while scanning. HNSW still walks through deleted nodes so the graph stays connected, but never returns them. When 5% or less of the slots are active, unfiltered HNSW search scans the active vectors instead. Filtered search applies the same kind of threshold to the number of IDs that are both allowed and active.
+
+`memory_bytes()` for SQ8 and IVF-PQ includes the tombstone byte. There is no compaction, so deleted vectors and links stay in memory. `remove()` is not safe while another thread searches the same index.
+
 ## 4. Persistence and I/O
 
-Index files start with the magic `VFI2` and an index type ID, followed by parameters and length-prefixed arrays. Loading checks:
+Index files start with the magic `VFI3` and an index type ID, followed by parameters and length-prefixed arrays. Loading checks:
 
 - lengths against the remaining file size
 - metric, dimensions and array sizes
 - entry point, node levels and neighbor IDs (HNSW)
 - list sizes and vector IDs (IVF)
 - that no trailing bytes remain
+- one tombstone byte per vector, each 0 or 1 (the deleted count is recomputed)
+
+`VFI3` added tombstones. Older `VFI2` files are rejected.
 
 Loading reads through a mapped file and **copies** the data into memory. It fills a temporary index first, so a failed load leaves the target unchanged.
 
@@ -101,14 +111,14 @@ A `Bitset` marks allowed IDs. It is applied during search, not to the results af
 | Flat | O(nd) | O(nd + n log k) | 4nd bytes |
 | HNSW | about O(n log n · efC · d) | about O((log n + ef) · M · d) | 4nd bytes + O(nM) links |
 | IVF-Flat | O(I·s·nlist·d + n·nlist·d) | O(nlist·d + nprobe·(n/nlist)·d) | 4nd + 4n + 4·nlist·d bytes |
-| SQ8 | O(nd) | O(nd) | nd + 8d bytes |
-| IVF-PQ | O(I·s·(nlist + 256)·d + n·(nlist + 256)·d) | O(nlist·d + nprobe·256·d + nprobe·(n/nlist)·m) for L2 | n(m + 4) + 4d(nlist + 256) bytes |
+| SQ8 | O(nd) | O(nd) | n(d + 1) + 8d bytes |
+| IVF-PQ | O(I·s·(nlist + 256)·d + n·(nlist + 256)·d) | O(nlist·d + nprobe·256·d + nprobe·(n/nlist)·m) for L2 | n(m + 5) + 4d(nlist + 256) bytes |
 
-The IVF query costs assume balanced lists. For inner product and cosine, the IVF-PQ table term is 256·d once. The k-means++ seeding adds O(s·k·d) for k centroids.
+Every index also keeps 1 tombstone byte per vector. The IVF query costs assume balanced lists. For inner product and cosine, the IVF-PQ table term is 256·d once. The k-means++ seeding adds O(s·k·d) for k centroids.
 
 ## 7. Findings and trade-offs
 
-All timings are single runs on one laptop (Ryzen 7 7435HS). Explanations marked "likely" were not isolated by experiment.
+All timings are single runs on one laptop (Ryzen 7 7435HS). Explanations marked "likely" were not isolated by experiment. The SIFT1M and synthetic results were measured with no deletions, before tombstone support was added.
 
 **Small datasets favor Flat.** At 1,000 vectors Flat runs at 74,398 QPS and HNSW (ef=100) at 23,491 QPS. HNSW examines a large share of such a small set and also pays for heaps, a visited set and irregular memory access. Its cost grows much more slowly, and at 100k it is 16.0x faster than Flat.
 
@@ -126,17 +136,22 @@ All timings are single runs on one laptop (Ryzen 7 7435HS). Explanations marked 
 
 - Windows only, because of memory mapping and process memory APIs.
 - Index construction is single-threaded.
-- No deletion or update.
+- Deletion uses tombstones: no compaction, no memory reclamation and no in-place update.
 - No filtering for SQ8 or IVF-PQ.
 - Loading an index copies it into memory.
-- Adding and searching the same index concurrently is not safe.
+- Adding or removing while another thread searches the same index is not safe.
 
 ## 9. Possible improvements
 
 - POSIX `mmap` for Linux and macOS.
 - Parallel HNSW construction with per-node locks.
 - A flat, contiguous level-0 adjacency array with prefetching.
-- Tombstone deletion with periodic rebuild.
+- Compaction to reclaim deleted slots.
 - Filtering for SQ8 and IVF-PQ.
 - Spherical k-means for inner product on unit vectors.
 - Batched matrix-based distances for exact search.
+
+## 10. Search tracing and visualizer
+`HnswIndex::search_trace()` returns the entry point, upper-layer greedy hops, layer-0 visits or fallback scans, the distance evaluation count and the results. `IvfFlatIndex::search_trace()` returns the probed cells, scanned IDs, evaluation count and results. Tests check that traced results match `search()`, including after deletions. The trace code is separate from the normal search path. Read-only helpers expose HNSW levels and neighbors, IVF centroids and list contents.
+
+`python/visualize_search.py` is a local web app on 2D points. It animates these traces, compares them with exact search, and inserts or deletes points in the live indexes.

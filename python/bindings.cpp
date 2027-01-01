@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 #include "vectorforge/batch.hpp"
 #include "vectorforge/bitset.hpp"
@@ -206,7 +207,115 @@ static void bind_tunable(py::class_<Bound<Index>>& type, const char* parameter) 
         },
         py::arg("queries"), py::arg("k"), py::arg(parameter), py::arg("threads") = 1);
 }
+static std::span<const float> single_query(const FloatArray& query, std::size_t dim) {
+    if (query.ndim() != 1 || static_cast<std::size_t>(query.shape(0)) != dim) {
+        throw std::invalid_argument("expected a 1D query of length dim");
+    }
+    return {query.data(), dim};
+}
 
+static py::list to_list(const std::vector<std::uint32_t>& values) {
+    py::list result;
+    for (const std::uint32_t value : values) {
+        result.append(value);
+    }
+    return result;
+}
+
+static void put_results(py::dict& out, const std::vector<Neighbor>& results) {
+    const auto count = static_cast<py::ssize_t>(results.size());
+    py::array_t<std::int64_t> ids(count);
+    py::array_t<float> distances(count);
+    auto n = ids.mutable_unchecked<1>();
+    auto d = distances.mutable_unchecked<1>();
+    for (py::ssize_t i = 0; i < count; ++i) {
+        n(i) = results[static_cast<std::size_t>(i)].id;
+        d(i) = results[static_cast<std::size_t>(i)].distance;
+    }
+    out["ids"] = ids;
+    out["distances"] = distances;
+}
+
+static const char* kind_name(StepKind kind) {
+    switch (kind) {
+        case StepKind::EntryPoint:
+            return "entry";
+        case StepKind::GreedyHop:
+            return "greedy_hop";
+        case StepKind::Layer0Visit:
+            return "layer0_visit";
+        case StepKind::FallbackScan:
+            return "fallback_scan";
+    }
+    return "unknown";
+}
+
+static py::dict hnsw_trace(const Bound<HnswIndex>& self, const FloatArray& query, std::size_t k,
+                           std::size_t ef_search) {
+    const HnswTrace trace = self.index.search_trace(single_query(query, self.dim), k, ef_search);
+    py::list steps;
+    for (const TraceStep& step : trace.steps) {
+        py::dict item;
+        item["layer"] = step.layer;
+        item["from"] = step.from;
+        item["to"] = step.to;
+        item["distance"] = step.distance;
+        item["kind"] = kind_name(step.kind);
+        steps.append(item);
+    }
+    py::dict out;
+    out["steps"] = steps;
+    out["distance_evals"] = trace.distance_evals;
+    out["used_fallback"] = trace.used_fallback;
+    put_results(out, trace.results);
+    return out;
+}
+
+static py::dict graph_snapshot(const Bound<HnswIndex>& self) {
+    const HnswIndex& index = self.index;
+    const auto count = static_cast<std::uint32_t>(index.size());
+    py::list levels;
+    for (std::uint32_t id = 0; id < count; ++id) {
+        levels.append(index.node_level(id));
+    }
+    py::list layers;
+    for (int level = 0; count > 0 && level <= index.max_level(); ++level) {
+        py::list edges;
+        for (std::uint32_t id = 0; id < count; ++id) {
+            if (index.node_level(id) < level) {
+                continue;
+            }
+            for (const std::uint32_t other : index.neighbors(id, level)) {
+                edges.append(py::make_tuple(id, other));
+            }
+        }
+        layers.append(edges);
+    }
+    py::dict out;
+    out["entry_point"] = count > 0 ? static_cast<std::int64_t>(index.entry_point()) : -1;
+    out["max_level"] = index.max_level();
+    out["levels"] = levels;
+    out["edges_by_layer"] = layers;
+    return out;
+}
+
+static py::dict ivf_trace(const Bound<IvfFlatIndex>& self, const FloatArray& query, std::size_t k,
+                          std::size_t nprobe) {
+    const IvfTrace trace = self.index.search_trace(single_query(query, self.dim), k, nprobe);
+    py::list cells;
+    py::list distances;
+    for (const Neighbor& cell : trace.probed_cells) {
+        cells.append(cell.id);
+        distances.append(cell.distance);
+    }
+    py::dict out;
+    out["probed_cells"] = cells;
+    out["centroid_distances"] = distances;
+    out["scanned_ids"] = to_list(trace.scanned_ids);
+    out["distance_evals"] = trace.distance_evals;
+    put_results(out, trace.results);
+    return out;
+}
 PYBIND11_MODULE(vectorforge, module) {
     auto flat = bind_common<FlatIndex>(module, "FlatIndex");
     flat.def(py::init([](std::size_t dim, const std::string& metric) {
@@ -281,7 +390,25 @@ PYBIND11_MODULE(vectorforge, module) {
         },
         py::arg("queries"), py::arg("k"), py::arg("nprobe"), py::arg("mask"),
         py::arg("threads") = 1);
-
+    hnsw.def("search_trace", &hnsw_trace, py::arg("query"), py::arg("k"), py::arg("ef_search"));
+    hnsw.def("graph_snapshot", &graph_snapshot);
+    ivf.def("search_trace", &ivf_trace, py::arg("query"), py::arg("k"), py::arg("nprobe"));
+    ivf.def("centroids", [](const Bound<IvfFlatIndex>& self) {
+        const auto& values = self.index.centroids_flat();
+        const std::vector<py::ssize_t> shape{
+            static_cast<py::ssize_t>(values.size() / self.dim),
+            static_cast<py::ssize_t>(self.dim)};
+        py::array_t<float> out(shape);
+        std::copy(values.begin(), values.end(), out.mutable_data());
+        return out;
+    });
+    ivf.def("list_ids", [](const Bound<IvfFlatIndex>& self) {
+        py::list out;
+        for (std::size_t c = 0; self.index.trained() && c < self.index.nlist(); ++c) {
+            out.append(to_list(self.index.list_ids(c)));
+        }
+        return out;
+    });
     auto pq = bind_common<IvfPqIndex>(module, "IvfPqIndex");
     pq.def(py::init([](std::size_t dim, std::size_t nlist, std::size_t m,
                        const std::string& metric) {

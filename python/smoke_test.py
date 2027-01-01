@@ -51,7 +51,47 @@ def run(name, index, threads=1):
         return index.search(queries, K, nprobe=64, threads=threads)
     return index.search(queries, K, threads=threads)
 
+def check_traces():
+    hnsw = vf.HnswIndex(DIM)
+    hnsw.add(data)
+    ivf = vf.IvfFlatIndex(DIM, nlist=32)
+    ivf.train(data)
+    ivf.add(data)
 
+    def parity(fallback):
+        for query in queries[:20]:
+            for trace, found in (
+                (hnsw.search_trace(query, K, 100),
+                 hnsw.search(query[None], K, ef_search=100)),
+                (ivf.search_trace(query, K, 8), ivf.search(query[None], K, nprobe=8)),
+            ):
+                count = len(trace["ids"])
+                assert np.array_equal(trace["ids"], found[1][0][:count])
+                assert np.array_equal(trace["distances"], found[0][0][:count])
+                assert (found[1][0][count:] == -1).all()
+                assert trace["distance_evals"] > 0
+            walk = hnsw.search_trace(query, K, 100)
+            assert walk["steps"] and walk["used_fallback"] == fallback
+
+    parity(False)
+    assert ivf.centroids().shape == (32, DIM)
+    assert sum(len(ids) for ids in ivf.list_ids()) == len(ivf)
+    snapshot = hnsw.graph_snapshot()
+    assert len(snapshot["levels"]) == len(hnsw)
+    assert len(snapshot["edges_by_layer"]) == snapshot["max_level"] + 1
+
+    for index in (hnsw, ivf):
+        index.remove_ids(np.arange(0, len(data), 2))
+    parity(False)
+    for index in (hnsw, ivf):
+        index.remove_ids(np.flatnonzero(np.arange(len(data)) % 33))
+    parity(True)
+    for index in (hnsw, ivf):
+        index.remove_ids(np.arange(len(data)))
+    assert len(hnsw.search_trace(queries[0], K, 100)["ids"]) == 0
+    assert len(ivf.search_trace(queries[0], K, 8)["ids"]) == 0
+    assert raises(ValueError, lambda: hnsw.search_trace(queries[:2], K, 100))
+    print("trace parity OK")
 def check_exact():
     flat = vf.FlatIndex(DIM)
     flat.add(data)
@@ -219,4 +259,5 @@ with tempfile.TemporaryDirectory(dir=cache) as temporary:
     check_persistence(l2, Path(temporary))
     check_deletion(Path(temporary))
 check_filtering(make("l2"))
+check_traces()
 print("Python bindings OK")

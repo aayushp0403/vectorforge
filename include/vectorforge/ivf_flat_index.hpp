@@ -15,6 +15,7 @@
 #include "vectorforge/neighbor.hpp"
 #include "vectorforge/quant_common.hpp"
 #include "vectorforge/tombstones.hpp"
+#include "vectorforge/trace.hpp"
 
 namespace vectorforge {
 
@@ -118,7 +119,50 @@ public:
     void serialize(Archive& archive) {
         archive(dim_, metric_, nlist_, size_, centroids_, lists_, tombstones_);
     }
+    std::size_t nlist() const { return nlist_; }
 
+    const std::vector<float>& centroids_flat() const { return centroids_; }
+
+    const std::vector<std::uint32_t>& list_ids(std::size_t cell) const {
+        return lists_.at(cell).ids;
+    }
+
+    IvfTrace search_trace(std::span<const float> query, std::size_t k,
+                          std::size_t nprobe) const {
+        check_ready(query);
+        IvfTrace trace;
+        if (k == 0 || active_size() == 0) {
+            return trace;
+        }
+        const auto prepared = prepare_vector(metric_, query);
+        std::vector<Neighbor> order(nlist_);
+        for (std::size_t c = 0; c < nlist_; ++c) {
+            const std::span<const float> centroid(centroids_.data() + c * dim_, dim_);
+            order[c] = {static_cast<std::uint32_t>(c),
+                        prepared_distance(metric_, prepared, centroid)};
+        }
+        trace.distance_evals = nlist_;
+        const std::size_t probes = std::clamp<std::size_t>(nprobe, 1, nlist_);
+        std::partial_sort(order.begin(), order.begin() + probes, order.end(), Closer{});
+        trace.probed_cells.assign(order.begin(), order.begin() + probes);
+
+        TopK top(k);
+        for (const Neighbor& cell : trace.probed_cells) {
+            const List& list = lists_[cell.id];
+            for (std::size_t i = 0; i < list.ids.size(); ++i) {
+                const std::uint32_t id = list.ids[i];
+                if (tombstones_.test(id)) {
+                    continue;
+                }
+                const std::span<const float> row(list.data.data() + i * dim_, dim_);
+                top.push(id, prepared_distance(metric_, prepared, row));
+                trace.scanned_ids.push_back(id);
+                ++trace.distance_evals;
+            }
+        }
+        trace.results = top.take();
+        return trace;
+    }
 private:
     struct List {
         std::vector<std::uint32_t> ids;
